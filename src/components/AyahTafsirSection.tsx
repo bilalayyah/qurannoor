@@ -68,7 +68,16 @@ export function AyahTafsirSection({
   const [tafsir, setTafsir] = useState<TafsirContent | null>(() =>
     getEmbeddedTafsir(DEFAULT_TAFSIR_ID, verseKey)
   );
-  const [loading, setLoading] = useState(false);
+  // #418 (2026-11-26): when no tafsir seed was embedded, the prerendered
+  // snapshot shows this section in its LOADING state (the tafsir fetch had
+  // not resolved when the snapshot was taken). Starting unseeded with
+  // loading=false rendered the "No tafsir commentary" empty state instead —
+  // a first-render mismatch that threw React #418 on every load of the
+  // affected ayah page (2:255: snapshot LOADING + no seed, while 1:1 /
+  // 2:285 / 2:286 had the seed + LOADED snapshot and never threw). Start
+  // loading when unseeded so the first render matches the snapshot; the
+  // mount fetch effect resolves it (or errors) right after hydration.
+  const [loading, setLoading] = useState(tafsir === null);
   const [error, setError] = useState<string | null>(null);
   const [showFull, setShowFull] = useState(false);
   const [retryCount, setRetryCount] = useState(0);

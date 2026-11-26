@@ -513,6 +513,42 @@ async function renderRoute(browser, baseUrl, routePath, opts, attempt) {
     } catch {
       // Fall through and snapshot anyway; the run summary flags thin pages.
     }
+    // #418 (2026-11-26): on /ayah/* pages the tafsir section fetches on
+    // mount, and the snapshot used to catch it mid-flight: the snapshot
+    // showed the loading spinner AND no tafsir seed was embedded (the
+    // response had not arrived by the embed step) — while the client's
+    // first render showed the "No tafsir" empty state. That first-render
+    // mismatch threw React #418 on every load of the affected page
+    // (2:255; the other three ayah pages had resolved in time and never
+    // threw). Wait for the section to settle (spinner gone) before
+    // snapshotting so the snapshot shows loaded tafsir and the response
+    // is recorded + embedded. A timeout falls through to the old
+    // behaviour (snapshot as-is; the client now starts loading when
+    // unseeded, so a loading snapshot still matches). But if the section
+    // settled to the fetch ERROR state, no seed exists for it and no
+    // client first render can match — fail the route so the run retries
+    // it instead of shipping a snapshot that throws #418.
+    if (routePath.startsWith('/ayah/')) {
+      try {
+        await page.waitForFunction(
+          () => {
+            const sec = document.querySelector('[aria-label^="Tafsir for Ayah"]');
+            if (!sec) return false;
+            return !(sec.innerText || '').includes('Loading Tafsir');
+          },
+          { timeout: 30000 }
+        );
+      } catch {
+        console.warn(`[prerender] WARNING tafsir did not settle on ${routePath} — snapshotting as-is`);
+      }
+      const tafsirErrored = await page.evaluate(() => {
+        const sec = document.querySelector('[aria-label^="Tafsir for Ayah"]');
+        return !!sec && !!sec.querySelector('[role="alert"]');
+      });
+      if (tafsirErrored) {
+        throw new Error(`tafsir fetch failed on ${routePath} (error state at snapshot time)`);
+      }
+    }
     // --full-text (Scope B): scroll Surah/Juz pages to the bottom
     // repeatedly so the infinite scroll loads every chunk, then snapshot.
     // Default (Scope A) skips this — only the first ~15-ayah chunk is kept.
