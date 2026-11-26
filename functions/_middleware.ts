@@ -478,6 +478,37 @@ export async function onRequest(context: {
           new Request(new URL(`${path}/`, request.url), request),
         );
         if (assetRes.status === 200) {
+          // GSC Option C (2026-11-26): a 200 from ASSETS does NOT prove a
+          // prerendered snapshot exists — the asset store answers a missing
+          // directory with the SPA shell (200) instead of 404. A real
+          // snapshot always carries embedded prerender data; the shell does
+          // not. For ayah pages, read the body and only serve it untouched
+          // when it is a snapshot; a shell body gets per-ayah metadata
+          // injected below instead of going out generic.
+          if (path.startsWith('/ayah/') && request.method === 'GET') {
+            const assetHtml = await assetRes.text();
+            if (!assetHtml.includes('__prerender-data__')) {
+              const headers = new Headers(assetRes.headers);
+              for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+                if (!headers.has(k)) headers.set(k, v);
+              }
+              headers.delete('content-length');
+              headers.delete('content-encoding');
+              return new Response(injectAyahMetadata(assetHtml, path), {
+                status: 200,
+                headers,
+              });
+            }
+            // Real snapshot: the body was already consumed by text(), so
+            // rebuild the response from the string instead of returning
+            // the drained assetRes.
+            const snapHeaders = new Headers(assetRes.headers);
+            snapHeaders.delete('content-length');
+            snapHeaders.delete('content-encoding');
+            return withSecurityHeaders(
+              new Response(assetHtml, { status: 200, headers: snapHeaders }),
+            );
+          }
           return withSecurityHeaders(assetRes);
         }
         // GSC Issue 1, Option C: no prerendered file for this ayah page —
