@@ -19,6 +19,11 @@
 //   canonical slug (/surah/2 -> /surah/al-baqarah). L-2: /qibla, /privacy,
 //   /terms 301 to their canonical pages. L-3: /search and /bookmarks get
 //   X-Robots-Tag: noindex + Cache-Control: no-store.
+// - GSC Issue 2 (2026-11-26): legacy bare-numeric URLs /<n>[/<m>[-<k>]]
+//   301 to their canonical surah/ayah pages; invalid ones keep the M-2 404.
+// - GSC Option C (2026-11-26): ayah pages without a prerendered file get
+//   per-ayah <title>/description/canonical injected into the SPA shell
+//   head, so the raw HTML is unique per ayah URL instead of byte-identical.
 //
 // Valid slugs are embedded statically (derived 2026-11-18 from the route
 // definitions in src/App.tsx, the 186 sitemap URLs in public/sitemap.xml, the
@@ -136,6 +141,43 @@ const SURAH_ID_TO_CANONICAL_SLUG: Record<number, string> = {
   113: 'al-falaq', 114: 'an-nas',
 };
 
+// Display name (name_simple) per chapter id (1..114), verbatim from
+// server/chaptersCatalog.json (the same values the API returns and the
+// client renders in AyahPage titles). GSC Option C (2026-11-26) uses
+// these to compute per-ayah <title>/description/canonical in the
+// middleware — the titles must match the client's exactly.
+const SURAH_ID_TO_NAME_SIMPLE: Record<number, string> = {
+  1: "Al-Fatihah", 2: "Al-Baqarah", 3: "Ali 'Imran", 4: "An-Nisa",
+  5: "Al-Ma'idah", 6: "Al-An'am", 7: "Al-A'raf", 8: "Al-Anfal",
+  9: "At-Tawbah", 10: "Yunus", 11: "Hud", 12: "Yusuf",
+  13: "Ar-Ra'd", 14: "Ibrahim", 15: "Al-Hijr", 16: "An-Nahl",
+  17: "Al-Isra", 18: "Al-Kahf", 19: "Maryam", 20: "Taha",
+  21: "Al-Anbya", 22: "Al-Hajj", 23: "Al-Mu'minun", 24: "An-Nur",
+  25: "Al-Furqan", 26: "Ash-Shu'ara", 27: "An-Naml", 28: "Al-Qasas",
+  29: "Al-'Ankabut", 30: "Ar-Rum", 31: "Luqman", 32: "As-Sajdah",
+  33: "Al-Ahzab", 34: "Saba", 35: "Fatir", 36: "Ya-Sin",
+  37: "As-Saffat", 38: "Sad", 39: "Az-Zumar", 40: "Ghafir",
+  41: "Fussilat", 42: "Ash-Shuraa", 43: "Az-Zukhruf", 44: "Ad-Dukhan",
+  45: "Al-Jathiyah", 46: "Al-Ahqaf", 47: "Muhammad", 48: "Al-Fath",
+  49: "Al-Hujurat", 50: "Qaf", 51: "Adh-Dhariyat", 52: "At-Tur",
+  53: "An-Najm", 54: "Al-Qamar", 55: "Ar-Rahman", 56: "Al-Waqi'ah",
+  57: "Al-Hadid", 58: "Al-Mujadila", 59: "Al-Hashr", 60: "Al-Mumtahanah",
+  61: "As-Saf", 62: "Al-Jumu'ah", 63: "Al-Munafiqun", 64: "At-Taghabun",
+  65: "At-Talaq", 66: "At-Tahrim", 67: "Al-Mulk", 68: "Al-Qalam",
+  69: "Al-Haqqah", 70: "Al-Ma'arij", 71: "Nuh", 72: "Al-Jinn",
+  73: "Al-Muzzammil", 74: "Al-Muddaththir", 75: "Al-Qiyamah", 76: "Al-Insan",
+  77: "Al-Mursalat", 78: "An-Naba", 79: "An-Nazi'at", 80: "'Abasa",
+  81: "At-Takwir", 82: "Al-Infitar", 83: "Al-Mutaffifin", 84: "Al-Inshiqaq",
+  85: "Al-Buruj", 86: "At-Tariq", 87: "Al-A'la", 88: "Al-Ghashiyah",
+  89: "Al-Fajr", 90: "Al-Balad", 91: "Ash-Shams", 92: "Al-Layl",
+  93: "Ad-Duhaa", 94: "Ash-Sharh", 95: "At-Tin", 96: "Al-'Alaq",
+  97: "Al-Qadr", 98: "Al-Bayyinah", 99: "Az-Zalzalah", 100: "Al-'Adiyat",
+  101: "Al-Qari'ah", 102: "At-Takathur", 103: "Al-'Asr", 104: "Al-Humazah",
+  105: "Al-Fil", 106: "Quraysh", 107: "Al-Ma'un", 108: "Al-Kawthar",
+  109: "Al-Kafirun", 110: "An-Nasr", 111: "Al-Masad", 112: "Al-Ikhlas",
+  113: "Al-Falaq", 114: "An-Nas",
+};
+
 // Legacy short paths (L-2) and their canonical targets.
 const LEGACY_REDIRECTS: Record<string, string> = {
   '/qibla': '/prayer-times',
@@ -227,6 +269,64 @@ function redirect301(target: string): Response {
   return new Response(null, { status: 301, headers });
 }
 
+// GSC Issue 1, Option C (2026-11-26): ayah pages without a prerendered
+// file serve the SPA shell, whose <title>/description/canonical are all
+// generic — the canonical even points at the homepage — so Google
+// receives byte-identical HTML for all 6,232 ayah URLs and collapses
+// them into one duplicate cluster. Inject per-ayah metadata into the
+// shell's head so the RAW HTML carries a unique title, description and
+// self-canonical on every ayah URL. The values use the exact templates
+// the client renders (AyahPage usePageMetadata), computed from the
+// static surah catalog — no fetch, no invented content. Returns the
+// shell unchanged when the path is not a valid ayah route (M-2 already
+// 404s invalid ones before this is reached) or a marker is missing.
+function injectAyahMetadata(shellHtml: string, path: string): string {
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length !== 3 || parts[0] !== 'ayah') return shellHtml;
+  const id = resolveSurahId(parts[1]);
+  if (id === null || !/^\d+$/.test(parts[2])) return shellHtml;
+  const ayahNum = Number(parts[2]);
+  if (ayahNum < 1 || ayahNum > SURAH_VERSE_COUNTS[id - 1]) return shellHtml;
+  const name = SURAH_ID_TO_NAME_SIMPLE[id];
+  const slug = SURAH_ID_TO_CANONICAL_SLUG[id];
+  const title = `Surah ${name} Ayah ${ayahNum} (${id}:${ayahNum}) – QuranNoor`;
+  const description = `Read and listen to Surah ${name}, Ayah ${ayahNum} (${id}:${ayahNum}) in authentic Uthmani Arabic script with English translation on QuranNoor.com.`;
+  const canonical = `https://qurannoor.com/ayah/${slug}/${ayahNum}`;
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  let out = shellHtml;
+  out = out.replace(/<title>[^<]*<\/title>/, `<title>${esc(title)}</title>`);
+  out = out.replace(
+    /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/,
+    `<meta name="description" content="${esc(description)}" />`
+  );
+  out = out.replace(
+    /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/,
+    `<link rel="canonical" href="${esc(canonical)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/,
+    `<meta property="og:url" content="${esc(canonical)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/,
+    `<meta property="og:title" content="${esc(title)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/,
+    `<meta property="og:description" content="${esc(description)}" />`
+  );
+  out = out.replace(
+    /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/,
+    `<meta name="twitter:title" content="${esc(title)}" />`
+  );
+  out = out.replace(
+    /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/,
+    `<meta name="twitter:description" content="${esc(description)}" />`
+  );
+  return out;
+}
+
 function isStaticAsset(path: string): boolean {
   return (
     path.startsWith('/assets/') ||
@@ -284,6 +384,35 @@ export async function onRequest(context: {
             if (parts[1] !== canonical) {
               const target = `/surah/${canonical}${parts[2] ? `/${parts[2]}` : ''}${url.search}`;
               return redirect301(target);
+            }
+          }
+        }
+      }
+
+      // GSC Issue 2 (2026-11-26): legacy bare-numeric URLs /<n>[/<m>[-<k>]]
+      // 301 to their canonical pages (the old site used /<surah>/<ayah>).
+      // Invalid ids / ayah numbers / ranges fall through to the M-2 404
+      // below — the redirect never invents a target.
+      {
+        const legacy = path.match(/^\/(\d{1,3})(?:\/(\d{1,3}(?:-\d{1,3})?))?$/);
+        if (legacy) {
+          const id = Number(legacy[1]);
+          if (id >= 1 && id <= 114) {
+            const slug = SURAH_ID_TO_CANONICAL_SLUG[id];
+            const second = legacy[2];
+            if (!second) {
+              return redirect301(`/surah/${slug}${url.search}`);
+            }
+            if (/^\d+$/.test(second)) {
+              const ayah = Number(second);
+              if (ayah >= 1 && ayah <= SURAH_VERSE_COUNTS[id - 1]) {
+                return redirect301(`/ayah/${slug}/${ayah}${url.search}`);
+              }
+            } else {
+              const [a, b] = second.split('-').map(Number);
+              if (a >= 1 && b >= a && b <= SURAH_VERSE_COUNTS[id - 1]) {
+                return redirect301(`/surah/${slug}${url.search}`);
+              }
             }
           }
         }
@@ -350,6 +479,28 @@ export async function onRequest(context: {
         );
         if (assetRes.status === 200) {
           return withSecurityHeaders(assetRes);
+        }
+        // GSC Issue 1, Option C: no prerendered file for this ayah page —
+        // inject per-ayah metadata into the SPA shell instead of serving
+        // the generic head (see injectAyahMetadata). GET only: a HEAD
+        // response has no body to rewrite, so it falls through below.
+        if (path.startsWith('/ayah/') && request.method === 'GET') {
+          const shell = await context.next();
+          const shellHtml = await shell.text();
+          const headers = new Headers(shell.headers);
+          for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+            if (!headers.has(k)) headers.set(k, v);
+          }
+          // The body is rewritten, so the shell's Content-Length /
+          // Content-Encoding no longer describe it — drop them and let
+          // the edge recompute.
+          headers.delete('content-length');
+          headers.delete('content-encoding');
+          return new Response(injectAyahMetadata(shellHtml, path), {
+            status: shell.status,
+            statusText: shell.statusText,
+            headers,
+          });
         }
       }
     }
