@@ -34,6 +34,7 @@
 // payloads are verbatim API responses.
 
 import {
+  ALL_ENGLISH_TRANSLATION_IDS,
   buildTranslationsParam,
   normalizeChapterMetadata,
   normalizeReciterMetadata,
@@ -46,6 +47,7 @@ import type {
   TafsirContent,
   TranslationResource,
   Verse,
+  VerseTranslation,
 } from '../types/quran';
 
 type PrerenderDataMap = Record<string, unknown>;
@@ -222,6 +224,26 @@ export function getEmbeddedVerseByKey(
   const rec = asRecord(getRaw(verseByKeyKey(verseKey, translationId, reciterId)));
   const verse = rec ? rec.verse : null;
   return verse && typeof verse === 'object' ? (verse as Verse) : null;
+}
+
+// GSC Option E (2026-11-26): the all-8-translations fetch for the ayah
+// page's "English Translations" section. Its key embeds the exact
+// client-sent translation param (the 8 ids, comma-joined) and reciter 7,
+// matching buildPrerenderDataKey in scripts/prerender.cjs — the seed is
+// the verbatim API response, so the first render shows exactly what the
+// snapshot shows (no #418 risk by construction).
+export function verseAllTranslationsKey(verseKey: string): string {
+  return `verses:by_key:${verseKey}:${ALL_ENGLISH_TRANSLATION_IDS.join(',')}:7`;
+}
+
+export function getEmbeddedVerseAllTranslations(verseKey: string): VerseTranslation[] | null {
+  const rec = asRecord(getRaw(verseAllTranslationsKey(verseKey)));
+  const verse = rec ? rec.verse : null;
+  const list =
+    verse && typeof verse === 'object'
+      ? ((verse as Verse).translations as VerseTranslation[] | undefined)
+      : null;
+  return Array.isArray(list) && list.length > 0 ? list : null;
 }
 
 export function getEmbeddedVersesByKeys(

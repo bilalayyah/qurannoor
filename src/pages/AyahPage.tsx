@@ -9,15 +9,15 @@ import { ErrorBanner, VerseListSkeleton } from '../components/StatusStates';
 import { useAudio, type PlayableAyah } from '../context/AudioContext';
 import { useReader } from '../context/ReaderContext';
 import { usePageMetadata } from '../hooks/usePageMetadata';
-import { fetchVerseByKey } from '../services/quranApi';
-import { getEmbeddedVerseByKey } from '../utils/prerenderData';
-import type { Verse } from '../types/quran';
+import { fetchVerseAllTranslations, fetchVerseByKey } from '../services/quranApi';
+import { getEmbeddedVerseAllTranslations, getEmbeddedVerseByKey } from '../utils/prerenderData';
+import type { Verse, VerseTranslation } from '../types/quran';
 import { POPULAR_SECTIONS, resolveChapterIdFromParam, toSurahSlug } from '../utils/slugs';
-import { getEnglishTranslation, stripHtmlTags } from '../utils/text';
+import { getEnglishTranslation, getWordArabicText, stripHtmlTags } from '../utils/text';
 
 export function AyahPage() {
   const { slug, ayahNumber } = useParams<{ slug: string; ayahNumber: string }>();
-  const { chapters, settings } = useReader();
+  const { chapters, settings, translations: translationCatalog } = useReader();
   const { updateQueue } = useAudio();
 
   const chapterId = useMemo(
@@ -117,6 +117,95 @@ export function AyahPage() {
     );
   }, [verseKey, chapterId]);
 
+  // GSC Option E (2026-11-26): rendered-content differentiation — the
+  // ayah page carries more unique text per URL (word-by-word, all 8
+  // English translations, related ayahs) plus per-ayah JSON-LD. All of
+  // it is existing API/catalog data — no invented content, no AI-written
+  // prose, and no Quran character is ever edited (zero-error rule).
+  //
+  // Hydration parity: allTranslations seeds synchronously from the
+  // embedded prerender data (same pattern as the verse itself), so the
+  // first client render shows exactly what the snapshot shows; on
+  // non-prerendered pages the section appears after the fetch resolves
+  // (a normal post-hydration update, never a first-render mismatch).
+  const [allTranslations, setAllTranslations] = useState<VerseTranslation[] | null>(() =>
+    verseKey ? getEmbeddedVerseAllTranslations(verseKey) : null
+  );
+
+  useEffect(() => {
+    if (!verseKey || allTranslations) return;
+    let cancelled = false;
+    fetchVerseAllTranslations(verseKey)
+      .then((list) => {
+        if (!cancelled && list.length > 0) setAllTranslations(list);
+      })
+      .catch(() => {
+        // Section stays hidden; the selected translation above still shows.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [verseKey, allTranslations]);
+
+  const wordByWord = useMemo(() => {
+    if (!verse?.words) return [];
+    return verse.words.filter((w) => w.char_type_name === 'word');
+  }, [verse]);
+
+  const translationLabel = (t: VerseTranslation): string => {
+    const fromCatalog = translationCatalog.find((c) => c.id === t.resource_id);
+    return fromCatalog?.name || t.resource_name || `Translation ${t.resource_id}`;
+  };
+
+  const relatedAyahs = useMemo(() => {
+    if (!chapter || !isValidVerseNum) return [];
+    const seen = new Set<string>();
+    const items: { key: string; label: string; note?: string; to: string }[] = [];
+    const push = (key: string, label: string, to: string, note?: string) => {
+      if (seen.has(to)) return;
+      seen.add(to);
+      items.push({ key, label, to, note });
+    };
+    if (verseNum > 1) {
+      push(`prev`, `Ayah ${verseNum - 1}`, `/ayah/${canonicalSlug}/${verseNum - 1}`);
+    }
+    if (verseNum < chapter.verses_count) {
+      push(`next`, `Ayah ${verseNum + 1}`, `/ayah/${canonicalSlug}/${verseNum + 1}`);
+    }
+    for (const s of POPULAR_SECTIONS) {
+      if (s.chapterId !== chapterId) continue;
+      if (s.type === 'verse' || s.type === 'range') {
+        for (const vk of s.verseKeys ?? []) {
+          if (vk === verseKey) continue;
+          const n = Number(vk.split(':')[1]);
+          if (!Number.isInteger(n)) continue;
+          push(vk, s.title, `/ayah/${canonicalSlug}/${n}`, s.referenceLabel);
+        }
+      } else if (s.type === 'chapter') {
+        push(s.slug, s.title, `/surah/${s.slug}`, s.subtitle);
+      }
+    }
+    return items;
+  }, [chapter, chapterId, isValidVerseNum, verseNum, verseKey, canonicalSlug]);
+
+  const ayahJsonLd = useMemo(() => {
+    if (!chapter || !isValidVerseNum || !verse) return undefined;
+    const arabic = verse.text_qpc_hafs || verse.text_uthmani;
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      name: `Surah ${chapter.name_simple} Ayah ${verseNum} (${chapter.id}:${verseNum}) – QuranNoor`,
+      description: `Read and listen to Surah ${chapter.name_simple}, Ayah ${verseNum} (${chapter.id}:${verseNum}) in authentic Uthmani Arabic script with English translation on QuranNoor.com.`,
+      url: `https://qurannoor.com/ayah/${canonicalSlug}/${verseNum}`,
+      mainEntity: {
+        '@type': 'Quotation',
+        text: arabic,
+        inLanguage: 'ar',
+        isPartOf: { '@type': 'Book', name: 'The Noble Quran' },
+      },
+    };
+  }, [chapter, isValidVerseNum, verse, verseNum, canonicalSlug]);
+
   usePageMetadata({
     title:
       chapter && isValidVerseNum
@@ -128,6 +217,7 @@ export function AyahPage() {
         : 'Read an individual Ayah of the Noble Quran with Arabic script, translation, and audio on QuranNoor.com.',
     canonicalPath:
       canonicalSlug && isValidVerseNum ? `/ayah/${canonicalSlug}/${verseNum}` : undefined,
+    jsonLd: ayahJsonLd,
   });
 
   if ((!chapterId || !isValidVerseNum) && chapters.length > 0) {
@@ -264,6 +354,115 @@ export function AyahPage() {
             isExpanded
             standaloneCard
           />
+
+          {wordByWord.length > 0 && (
+            <section
+              aria-label="Word by word"
+              className="rounded-2xl border p-5 sm:p-6 space-y-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  Word by Word
+                </h2>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  {`Each word of Ayah ${verseNum} with its transliteration and English meaning.`}
+                </p>
+              </div>
+              <ul className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {wordByWord.map((word) => (
+                  <li
+                    key={word.id}
+                    className="rounded-xl border p-3 text-center"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <p
+                      dir="rtl"
+                      lang="ar"
+                      translate="no"
+                      className="notranslate font-quran-uthmanic text-xl leading-relaxed"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {getWordArabicText(word, 'uthmani')}
+                    </p>
+                    {word.transliteration?.text && (
+                      <p className="mt-1 text-xs italic" style={{ color: 'var(--text-secondary)' }}>
+                        {word.transliteration.text}
+                      </p>
+                    )}
+                    {word.translation?.text && (
+                      <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                        {word.translation.text}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {allTranslations && allTranslations.length > 0 && (
+            <section
+              aria-label="English translations"
+              className="rounded-2xl border p-5 sm:p-6 space-y-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  English Translations
+                </h2>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  {`Ayah ${verseNum} in ${allTranslations.length} recognized English translations.`}
+                </p>
+              </div>
+              <ul className="space-y-4">
+                {allTranslations.map((t) => (
+                  <li
+                    key={t.resource_id}
+                    className="border-t pt-4 first:border-t-0 first:pt-0"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <p className="text-xs font-semibold" style={{ color: 'var(--accent-text)' }}>
+                      {translationLabel(t)}
+                    </p>
+                    <p className="mt-1 text-sm leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                      {stripHtmlTags(t.text)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {relatedAyahs.length > 0 && (
+            <section
+              aria-label="Related ayahs"
+              className="rounded-2xl border p-5 sm:p-6 space-y-3"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <h2 className="text-lg font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                Related Ayahs
+              </h2>
+              <div className="flex flex-wrap gap-3">
+                {relatedAyahs.map((item) => (
+                  <Link
+                    key={item.key}
+                    to={item.to}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-medium hover:underline underline-offset-4"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--accent-text)',
+                    }}
+                  >
+                    <span>{item.label}</span>
+                    {item.note && (
+                      <span style={{ color: 'var(--text-secondary)' }}>{`· ${item.note}`}</span>
+                    )}
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       ) : null}
 

@@ -8,6 +8,7 @@ import type {
   TafsirContent,
   TranslationResource,
   Verse,
+  VerseTranslation,
 } from '../types/quran';
 
 export interface QuranApiError extends Error {
@@ -144,6 +145,29 @@ export async function fetchJuzs(): Promise<Juz[]> {
 }
 
 export const DEFAULT_ENGLISH_TRANSLATION_ID = 20;
+
+// GSC Option E (2026-11-26): the 8 English translations the live
+// /api/translations endpoint returns (ids verified 2026-11-21). The
+// ayah page renders all 8 so each page carries more unique text.
+export const ALL_ENGLISH_TRANSLATION_IDS = [85, 84, 95, 19, 22, 20, 203, 57];
+
+// Fetches the same verse with every English translation attached, for
+// the ayah page's "English Translations" section. The proxy maps the
+// singular `translation` param to upstream `translations` (comma list
+// passes through; 234 is stripped there), so this reuses fetchVerseByKey's
+// route with a different translation param — the prerender records it
+// under `verses:by_key:<key>:85,84,95,19,22,20,203,57:7` and the page
+// seeds from that key (see getEmbeddedVerseAllTranslations).
+export async function fetchVerseAllTranslations(verseKey: string): Promise<VerseTranslation[]> {
+  const qs = new URLSearchParams({
+    translation: ALL_ENGLISH_TRANSLATION_IDS.join(','),
+    reciter: '7',
+  });
+  const data = await apiGet<{ verse: Verse }>(
+    `/api/verses/key/${encodeURIComponent(verseKey)}?${qs.toString()}`
+  );
+  return data.verse.translations ?? [];
+}
 
 // Urdu removed (2026-11-21): only the selected English translation is
 // requested. A stored legacy value of 234 (Urdu) falls back to English.
