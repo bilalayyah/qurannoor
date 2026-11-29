@@ -13,7 +13,7 @@ import { fetchVerseAllTranslations, fetchVerseByKey } from '../services/quranApi
 import { getEmbeddedVerseAllTranslations, getEmbeddedVerseByKey } from '../utils/prerenderData';
 import type { Verse, VerseTranslation } from '../types/quran';
 import { POPULAR_SECTIONS, resolveChapterIdFromParam, toSurahSlug } from '../utils/slugs';
-import { getEnglishTranslation, getWordArabicText, stripHtmlTags } from '../utils/text';
+import { getEnglishTranslation, getVerseArabicText, getWordArabicText, stripHtmlTags } from '../utils/text';
 
 export function AyahPage() {
   const { slug, ayahNumber } = useParams<{ slug: string; ayahNumber: string }>();
@@ -190,7 +190,7 @@ export function AyahPage() {
 
   const ayahJsonLd = useMemo(() => {
     if (!chapter || !isValidVerseNum || !verse) return undefined;
-    const arabic = verse.text_qpc_hafs || verse.text_uthmani;
+    const arabic = getVerseArabicText(verse, settings.script);
     return {
       '@context': 'https://schema.org',
       '@type': 'WebPage',
@@ -204,7 +204,7 @@ export function AyahPage() {
         isPartOf: { '@type': 'Book', name: 'The Noble Quran' },
       },
     };
-  }, [chapter, isValidVerseNum, verse, verseNum, canonicalSlug]);
+  }, [chapter, isValidVerseNum, verse, verseNum, canonicalSlug, settings.script]);
 
   usePageMetadata({
     title:
