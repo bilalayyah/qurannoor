@@ -418,6 +418,33 @@ export async function onRequest(context: {
         }
       }
 
+      // GSC 404 follow-up (2026-11-30): legacy colon-format URLs
+      // /<n>:<m>[-<k>] (quran.com-style, e.g. /29:10-11 seen in GSC)
+      // 301 to their canonical pages. Same validation as the slash rule
+      // above — invalid ids / ayah numbers / ranges fall through to
+      // the M-2 404 below.
+      {
+        const legacy = path.match(/^\/(\d{1,3}):(\d{1,3}(?:-\d{1,3})?)$/);
+        if (legacy) {
+          const id = Number(legacy[1]);
+          if (id >= 1 && id <= 114) {
+            const slug = SURAH_ID_TO_CANONICAL_SLUG[id];
+            const second = legacy[2];
+            if (/^\d+$/.test(second)) {
+              const ayah = Number(second);
+              if (ayah >= 1 && ayah <= SURAH_VERSE_COUNTS[id - 1]) {
+                return redirect301(`/ayah/${slug}/${ayah}${url.search}`);
+              }
+            } else {
+              const [a, b] = second.split('-').map(Number);
+              if (a >= 1 && b >= a && b <= SURAH_VERSE_COUNTS[id - 1]) {
+                return redirect301(`/surah/${slug}${url.search}`);
+              }
+            }
+          }
+        }
+      }
+
       // M-2: unmatched route / invalid slug -> true 404, SPA shell body.
       if (!isValidRoute(path)) {
         const shell = await context.next();
