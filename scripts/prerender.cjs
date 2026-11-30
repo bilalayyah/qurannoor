@@ -631,8 +631,16 @@ async function renderRoute(browser, baseUrl, routePath, opts, attempt) {
       throw new Error(`prerendered HTML still contains the URL-encoded preview origin ${encodeURIComponent(baseUrl)}`);
     }
     // Defensive: no third-party ad/analytics script tag may ship in a
-    // snapshot (AdSense removed 2026-11-18, GA4 not wired).
-    if (/<script[^>]*src="[^"]*(?:googlesyndication\.com|googletagmanager\.com|google-analytics\.com)/.test(html)) {
+    // snapshot — EXCEPT the one intentional AdSense tag added 2026-11-30
+    // (second AdSense account, user order; script URL allowlisted below).
+    // GA4 is still not wired, so gtag.js / google-analytics.com /
+    // googletagmanager.com and any OTHER googlesyndication.com script
+    // still fail the prerender.
+    const ADSENSE_SCRIPT_URL = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8467221788457598';
+    const thirdPartyScriptSrcs = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)]
+      .map((m) => m[1])
+      .filter((src) => /googlesyndication\.com|googletagmanager\.com|google-analytics\.com/.test(src));
+    if (thirdPartyScriptSrcs.some((src) => src !== ADSENSE_SCRIPT_URL)) {
       throw new Error('prerendered HTML still contains a third-party script tag (adsbygoogle/gtag.js)');
     }
     const title = await page.evaluate(() => document.title);
