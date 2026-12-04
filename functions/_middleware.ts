@@ -43,7 +43,15 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(self), payment=(), usb=()',
   'Content-Security-Policy':
-    "default-src 'self'; script-src 'self' https://pagead2.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://verses.quran.foundation; img-src 'self' data: blob: https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net; media-src 'self' https://verses.quran.com https://verses.quran.foundation https://download.quranicaudio.com https://mirrors.quranicaudio.com; connect-src 'self' https://api.quran.com https://apis.quran.foundation https://apis-prelive.quran.foundation https://oauth2.quran.foundation https://prelive-oauth2.quran.foundation https://verses.quran.foundation https://verses.quran.com https://api.aladhan.com https://api.bigdatacloud.net https://nominatim.openstreetmap.org https://ipapi.co https://ipwho.is https://get.geojs.io https://formsubmit.co https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; frame-src https://googleads.g.doubleclick.net https://*.googlesyndication.com; worker-src 'self'; manifest-src 'self'; form-action 'self' https://formsubmit.co; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    "default-src 'self'; script-src 'self' https://pagead2.googlesyndication.com https://*.adtrafficquality.google; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://verses.quran.foundation; img-src 'self' data: blob: https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net https://*.adtrafficquality.google; media-src 'self' https://verses.quran.com https://verses.quran.foundation https://download.quranicaudio.com https://mirrors.quranicaudio.com; connect-src 'self' https://api.quran.com https://apis.quran.foundation https://apis-prelive.quran.foundation https://oauth2.quran.foundation https://prelive-oauth2.quran.foundation https://verses.quran.foundation https://verses.quran.com https://api.aladhan.com https://api.bigdatacloud.net https://nominatim.openstreetmap.org https://ipapi.co https://ipwho.is https://get.geojs.io https://formsubmit.co https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://*.adtrafficquality.google; frame-src https://googleads.g.doubleclick.net https://*.googlesyndication.com https://*.adtrafficquality.google https://www.google.com; worker-src 'self'; manifest-src 'self'; form-action 'self' https://formsubmit.co; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+  // Phase 2 (2026-12-04, audit M3): AdSense's sodar call
+  // (https://ep1.adtrafficquality.google/getconfig/sodar) was blocked by
+  // the CSP on every page. *.adtrafficquality.google is allowlisted in
+  // connect-src AND script-src AND frame-src (the CMP Dec 2 fix showed
+  // sodar needs all three) AND img-src (the sodar tracking pixel is an
+  // image load — found by the real-browser probe, 2026-12-04). The probe
+  // also showed the AdSense flow framing https://www.google.com/, so
+  // frame-src allowlists that too. Keep in sync with public/_headers.
 };
 
 // Verse counts per chapter id (1..114), from server/chaptersCatalog.json.
@@ -324,6 +332,45 @@ function injectAyahMetadata(shellHtml: string, path: string): string {
     /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/,
     `<meta name="twitter:description" content="${esc(description)}" />`
   );
+  // Phase 2 (2026-12-04, audit M1): the SPA shell carries no ayah
+  // JSON-LD, so crawlers that do not run JS see only the static WebSite
+  // block on the 6,144 non-prerendered ayah pages. Inject the same
+  // WebPage + BreadcrumbList blocks the client renders, using the same
+  // element ids: usePageMetadata and Breadcrumbs reuse an existing
+  // element by id and overwrite its textContent on hydration, so the
+  // rendered DOM keeps exactly one copy of each block (no duplicates).
+  // The Quotation's Arabic verse text is NOT injected here: the edge has
+  // no verse-text source without a blocking API fetch on every ayah
+  // request (latency + failure-mode risk), so the full Quotation stays
+  // in the rendered DOM and in the 92 prerendered snapshots. The
+  // injected WebPage carries name / description / url / isPartOf.
+  if (!out.includes('qurannoor-page-jsonld') && out.includes('</head>')) {
+    const safeJson = (v: unknown) =>
+      JSON.stringify(v).replace(/</g, '\\u003c');
+    const pageJsonLd = safeJson({
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      name: title,
+      description,
+      url: canonical,
+      inLanguage: 'en',
+      isPartOf: { '@type': 'Book', name: 'The Noble Quran' },
+    });
+    const breadcrumbJsonLd = safeJson({
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://qurannoor.com/' },
+        { '@type': 'ListItem', position: 2, name: 'Quran', item: 'https://qurannoor.com/quran' },
+        { '@type': 'ListItem', position: 3, name: `Surah ${name}`, item: `https://qurannoor.com/surah/${slug}` },
+        { '@type': 'ListItem', position: 4, name: `Ayah ${ayahNum}` },
+      ],
+    });
+    out = out.replace(
+      '</head>',
+      `<script id="qurannoor-page-jsonld" type="application/ld+json">${pageJsonLd}</script><script id="qurannoor-breadcrumb-jsonld" type="application/ld+json">${breadcrumbJsonLd}</script></head>`,
+    );
+  }
   return out;
 }
 
@@ -354,6 +401,40 @@ export async function onRequest(context: {
       // H-1: the raw home-prerender path is never a public URL.
       if (path === '/__home__' || path === '/__home__/') {
         return redirect301(`/${url.search}`);
+      }
+
+      // GSC 404 follow-up (2026-11-30), fixed Phase 2 (2026-12-04,
+      // audit M4): legacy colon-format URLs /<n>:<m>[-<k>]
+      // (quran.com-style, e.g. /29:10-11 seen in GSC) 301 to their
+      // canonical pages. Same validation as the slash rule below —
+      // invalid ids / ayah numbers / ranges fall through to the M-2
+      // 404 below. This runs BEFORE the M-4 lowercase normalisation so
+      // an encoded colon 301s straight to the canonical page in one hop
+      // (previously /2%3A255 301d to /2%3a255 and then 404d: the rule
+      // only matched a literal ':'). The regex therefore matches a
+      // literal ':' OR a percent-encoded colon '%3a' (case-insensitive:
+      // Cloudflare normalises %3A to %3a, and new URL() preserves the
+      // encoding in pathname either way).
+      {
+        const legacy = path.match(/^\/(\d{1,3})(?::|%3a)(\d{1,3}(?:-\d{1,3})?)$/i);
+        if (legacy) {
+          const id = Number(legacy[1]);
+          if (id >= 1 && id <= 114) {
+            const slug = SURAH_ID_TO_CANONICAL_SLUG[id];
+            const second = legacy[2];
+            if (/^\d+$/.test(second)) {
+              const ayah = Number(second);
+              if (ayah >= 1 && ayah <= SURAH_VERSE_COUNTS[id - 1]) {
+                return redirect301(`/ayah/${slug}/${ayah}${url.search}`);
+              }
+            } else {
+              const [a, b] = second.split('-').map(Number);
+              if (a >= 1 && b >= a && b <= SURAH_VERSE_COUNTS[id - 1]) {
+                return redirect301(`/surah/${slug}${url.search}`);
+              }
+            }
+          }
+        }
       }
 
       // M-4: lowercase + strip trailing slash (except root), one 301.
@@ -403,33 +484,6 @@ export async function onRequest(context: {
             if (!second) {
               return redirect301(`/surah/${slug}${url.search}`);
             }
-            if (/^\d+$/.test(second)) {
-              const ayah = Number(second);
-              if (ayah >= 1 && ayah <= SURAH_VERSE_COUNTS[id - 1]) {
-                return redirect301(`/ayah/${slug}/${ayah}${url.search}`);
-              }
-            } else {
-              const [a, b] = second.split('-').map(Number);
-              if (a >= 1 && b >= a && b <= SURAH_VERSE_COUNTS[id - 1]) {
-                return redirect301(`/surah/${slug}${url.search}`);
-              }
-            }
-          }
-        }
-      }
-
-      // GSC 404 follow-up (2026-11-30): legacy colon-format URLs
-      // /<n>:<m>[-<k>] (quran.com-style, e.g. /29:10-11 seen in GSC)
-      // 301 to their canonical pages. Same validation as the slash rule
-      // above — invalid ids / ayah numbers / ranges fall through to
-      // the M-2 404 below.
-      {
-        const legacy = path.match(/^\/(\d{1,3}):(\d{1,3}(?:-\d{1,3})?)$/);
-        if (legacy) {
-          const id = Number(legacy[1]);
-          if (id >= 1 && id <= 114) {
-            const slug = SURAH_ID_TO_CANONICAL_SLUG[id];
-            const second = legacy[2];
             if (/^\d+$/.test(second)) {
               const ayah = Number(second);
               if (ayah >= 1 && ayah <= SURAH_VERSE_COUNTS[id - 1]) {

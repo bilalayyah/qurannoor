@@ -20,6 +20,13 @@
 #   api.bigdatacloud.net, nominatim.openstreetmap.org, ipapi.co, ipwho.is,
 #   get.geojs.io
 # - Contact form POST (src/pages/ContactPage.tsx, fetch): formsubmit.co
+# - AdSense sodar (audit M3, 2026-12-04): *.adtrafficquality.google must be
+#   in connect-src AND script-src AND frame-src AND img-src, or the sodar
+#   call (ep1.adtrafficquality.google/getconfig/sodar), its script, its
+#   runner frame and its tracking-pixel image are CSP-blocked on every
+#   page. The AdSense flow also frames https://www.google.com/, so
+#   frame-src allowlists that too. Keep in sync with
+#   functions/_middleware.ts.
 # - data:/blob: in font-src + img-src is required by the share-as-photo
 #   canvas (src/components/ShareAyahPhotoModal.tsx, html-to-image toPng):
 #   html-to-image embeds fetched fonts as data: URLs when rasterising the
@@ -37,7 +44,7 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://pagead2.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://verses.quran.foundation; img-src 'self' data: blob: https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net; media-src 'self' https://verses.quran.com https://verses.quran.foundation https://download.quranicaudio.com https://mirrors.quranicaudio.com; connect-src 'self' https://api.quran.com https://apis.quran.foundation https://apis-prelive.quran.foundation https://oauth2.quran.foundation https://prelive-oauth2.quran.foundation https://verses.quran.foundation https://verses.quran.com https://api.aladhan.com https://api.bigdatacloud.net https://nominatim.openstreetmap.org https://ipapi.co https://ipwho.is https://get.geojs.io https://formsubmit.co https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; frame-src https://googleads.g.doubleclick.net https://*.googlesyndication.com; worker-src 'self'; manifest-src 'self'; form-action 'self' https://formsubmit.co; frame-ancestors 'none'; object-src 'none'; base-uri 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://pagead2.googlesyndication.com https://*.adtrafficquality.google; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://verses.quran.foundation; img-src 'self' data: blob: https://pagead2.googlesyndication.com https://*.googlesyndication.com https://googleads.g.doubleclick.net https://*.adtrafficquality.google; media-src 'self' https://verses.quran.com https://verses.quran.foundation https://download.quranicaudio.com https://mirrors.quranicaudio.com; connect-src 'self' https://api.quran.com https://apis.quran.foundation https://apis-prelive.quran.foundation https://oauth2.quran.foundation https://prelive-oauth2.quran.foundation https://verses.quran.foundation https://verses.quran.com https://api.aladhan.com https://api.bigdatacloud.net https://nominatim.openstreetmap.org https://ipapi.co https://ipwho.is https://get.geojs.io https://formsubmit.co https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://*.adtrafficquality.google; frame-src https://googleads.g.doubleclick.net https://*.googlesyndication.com https://*.adtrafficquality.google https://www.google.com; worker-src 'self'; manifest-src 'self'; form-action 'self' https://formsubmit.co; frame-ancestors 'none'; object-src 'none'; base-uri 'self'
 
 # L-11 (re-audit): serve the service worker with no cache so updates reach
 # clients promptly. (public/sw.js and src/main.tsx are owned by another
@@ -56,9 +63,12 @@
 # carries real content and is worth caching at the edge. 30 minutes is the
 # balance: pages load from the edge, and updates propagate quickly. Cloudflare
 # Pages purges the cache on every deploy, so a new deploy never serves stale
-# HTML referencing an old bundle hash. Home (/) is deliberately excluded —
-# it is the SPA shell (not prerendered) and must stay max-age=0. /search and
-# /bookmarks are excluded (user-specific, robots-disallowed).
+# HTML referencing an old bundle hash. Home (/) is served prerendered from
+# public/__home__/index.html by functions/_middleware.ts with
+# max-age=1800 (the old note claiming it "must stay max-age=0" as an SPA
+# shell was stale since the home prerender landed; corrected 2026-12-04,
+# audit L6). /search and /bookmarks are excluded (user-specific,
+# robots-disallowed).
 /surah/*
   Cache-Control: public, max-age=1800, must-revalidate
 /juz/*

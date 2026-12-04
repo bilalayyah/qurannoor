@@ -1,0 +1,25 @@
+# QuranNoor
+
+> QuranNoor is a free online Quran reader: the Noble Quran in authentic
+> Uthmani Arabic script with recognized English translations, tafsir,
+> high-quality audio recitations, and prayer times. No account needed.
+
+## Main pages
+
+- [Home](https://qurannoor.com/): Read. Listen. Reflect.
+- [Read the Quran](https://qurannoor.com/quran): browse all 114 surahs
+- [All Surahs](https://qurannoor.com/surahs): surah list with revelation info
+- [Juz](https://qurannoor.com/juz): read by Juz (1-30)
+- [Listen](https://qurannoor.com/listen): audio recitations
+- [Prayer Times](https://qurannoor.com/prayer-times): prayer times and Qibla direction
+- [Guides](https://qurannoor.com/guides): how-to guides on reading, tajweed, memorization and tafsir
+
+## Notes
+
+- Ayah pages live at https://qurannoor.com/ayah/<surah-slug>/<ayah-number>
+  (for example, Ayat al-Kursi: https://qurannoor.com/ayah/al-baqarah/255).
+  All 6,236 ayah pages are listed in https://qurannoor.com/sitemap.xml.
+- Surah pages live at https://qurannoor.com/surah/<surah-slug>.
+- Content is in English with Arabic Quran text; translations are attributed
+  on each ayah page. See the methodology page:
+  https://qurannoor.com/quran-text-and-translation-methodology
