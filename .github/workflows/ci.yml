@@ -1,7 +1,7 @@
 # CI: typecheck the app and the push worker, run a production build, validate
 # the sitemap + prerendered SEO metadata, syntax-check the service worker,
 # scan for leaked secrets, and run grep guards that pin past audit fixes
-# (AdSense removal, QPC-Hafs Arabic, removed features).
+# (old AdSense account removal, QPC-Hafs Arabic, removed features).
 name: CI
 
 on:
@@ -153,13 +153,15 @@ jobs:
           fi
           echo 'Secret scan OK: no hardcoded credentials found.'
 
-      - name: Guard — no AdSense script in source
-        # AdSense was removed from all sites (audit follow-up). ads.txt is a
-        # deliberate leftover and does not contain this string, so it is safe
-        # to scan public/ too.
+      - name: Guard — old AdSense account must stay removed
+        # The FIRST AdSense account (ca-pub-5754238751997058) was removed and
+        # replaced by the SECOND account (ca-pub-8467221788457598) on 29–30 Nov
+        # 2026. The second account's script is live by design, so this guard
+        # bans ONLY the old publisher ID — never 'adsbygoogle' in general.
+        # ads.txt carries the new ID only.
         run: |
-          if grep -rn 'adsbygoogle' src functions workers server.ts public; then
-            echo 'ERROR: adsbygoogle found in source — AdSense must stay removed.'
+          if grep -rn 'ca-pub-5754238751997058' src functions workers server.ts public; then
+            echo 'ERROR: old AdSense account ca-pub-5754238751997058 found in source — it was removed; only the new account may be used.'
             exit 1
           fi
 
