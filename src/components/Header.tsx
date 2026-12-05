@@ -172,7 +172,6 @@ export function Header() {
             <Link
               to="/prayer-times"
               onClick={() => setMobileMenuOpen(false)}
-              aria-label={`Next prayer: ${countdown.countdownWithSecondsText}. Open Prayer Times & Qibla.`}
               title={`${prayerData.location.label} · ${countdown.nextPrayer} at ${formatPrayerDisplayTime(
                 countdown.nextTime24
               )}`}

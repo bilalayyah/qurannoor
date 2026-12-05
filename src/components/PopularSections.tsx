@@ -76,7 +76,6 @@ export function PopularSections() {
               key={item.slug}
               role="link"
               tabIndex={0}
-              aria-label={`Open ${item.title}`}
               onClick={handleCardNavigate}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {

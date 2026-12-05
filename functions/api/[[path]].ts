@@ -41,13 +41,19 @@ let tokenCache: { accessToken: string; expiresAt: number } | null = null;
 // the primary protection should be a Cloudflare dashboard rate-limit rule
 // on /api/*, which the coordinator should add (see report). KV is eventually
 // consistent, so concurrent bursts can overshoot the limit slightly.
-async function hashClientIp(ip: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-    .slice(0, 32);
-}
+//
+// M-5 (remaining-issues 2026-12-05): SAMPLED counting. The old code did a
+// KV put on EVERY proxied API request (one counter write per request per
+// IP-minute) — and this limiter shares the PUSH_KV namespace with push
+// subscriptions, whose free tier allows only 1,000 writes/day. Ordinary
+// reader traffic (several /api calls per page load) alone could exhaust
+// that budget, which is what the Dec 2 + Dec 3 quota exceedances reflect;
+// push subscribes (one tap per user) cannot plausibly produce them alone.
+// Each stored unit now represents ~10 requests and the counter is only
+// persisted on ~1 in 10 requests, cutting limiter writes ~10x. The
+// threshold stays ~300 req/min/IP (units * 10); enforcement is approximate
+// by design — this remains an abuse backstop, not a precise meter.
+const API_RATE_LIMIT_SAMPLE = 10;
 
 // M-4 (re-audit): fail-open is kept, but silent fail-open is now visible.
 // A missing KV binding / missing client IP logs once per isolate, and any
@@ -71,15 +77,25 @@ async function checkApiRateLimit(env: Env, request: Request): Promise<boolean> {
     const windowId = Math.floor(Date.now() / 60_000);
     const key = `rl:api:${await hashClientIp(ip)}:${windowId}`;
     const raw = await kv.get(key);
-    const count = raw ? parseInt(raw, 10) || 0 : 0;
-    if (count >= 300) return false;
-    await kv.put(key, String(count + 1), { expirationTtl: 90 });
+    const units = raw ? parseInt(raw, 10) || 0 : 0;
+    if (units * API_RATE_LIMIT_SAMPLE >= 300) return false;
+    if (Math.random() < 1 / API_RATE_LIMIT_SAMPLE) {
+      await kv.put(key, String(units + 1), { expirationTtl: 90 });
+    }
     return true;
   } catch (e) {
     console.error('API rate-limit check failed (failing open)', e);
     return true;
   }
 }
+async function hashClientIp(ip: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
+}
+
 
 // M-9: allow-list of real Quran API paths this proxy serves. Anything else
 // gets a 404 instead of falling through to the upstream (the old open-proxy
