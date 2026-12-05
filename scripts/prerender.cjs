@@ -33,12 +33,23 @@
  * fallback — the verse text is identical either way; only the reciter list
  * differs, 14 public vs 23 authenticated, which the client hydrates).
  *
- * Route list: public/sitemap.xml (186 URLs, including '/'). The home route
- * '/' is rendered to public/__home__/index.html — NOT public/index.html,
- * which Vite overwrites with its own index.html output on every build
- * (verified 2026-11-18 with a marker test). The middleware serves that
- * file for path '/' via ASSETS (see functions/_middleware.ts) and 301s
+ * Route list: scripts/prerender-routes.json (274 curated routes,
+ * including '/'). The home route '/' is rendered to
+ * public/__home__/index.html — NOT public/index.html, which Vite
+ * overwrites with its own index.html output on every build (verified
+ * 2026-11-18 with a marker test). The middleware serves that file for
+ * path '/' via ASSETS (see functions/_middleware.ts) and 301s
  * /__home__/ back to '/', so the raw path is never a public URL.
+ * NOTE (2026-12-04, audit H3): the route list used to be read from
+ * public/sitemap.xml, but the sitemap now lists all 6,236 ayah pages
+ * (6,418 URLs) for discovery while prerendering still covers only the
+ * curated 274 — a snapshot is ~200 KB, so 6,236 snapshots would be
+ * ~1.2 GB of committed files. The other ayah pages are served by the
+ * SPA shell with per-ayah metadata + JSON-LD injected by
+ * functions/_middleware.ts. readRoutes() below reads the JSON file and
+ * only falls back to the sitemap if it is missing; if you add a route,
+ * add it to BOTH the sitemap (via scripts/generate-sitemap.mjs) and
+ * scripts/prerender-routes.json.
  *
  * Scope: first ~15-ayah chunk only per Surah/Juz page (Scope A, approved
  * 2026-11-18). The reader loads further chunks on scroll (IntersectionObserver);
@@ -91,6 +102,7 @@ const { createRequire } = require('module');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(REPO_ROOT, 'public');
 const SITEMAP_PATH = path.join(PUBLIC_DIR, 'sitemap.xml');
+const PRERENDER_ROUTES_PATH = path.join(__dirname, 'prerender-routes.json');
 const SITE_ORIGIN = 'https://qurannoor.com';
 const EXTRA_ROUTES = [];
 const PROXY_ARGS = ['--proxy-server=http://127.0.0.1:18080', '--ignore-certificate-errors'];
@@ -230,6 +242,31 @@ function loadPlaywright() {
 }
 
 function readRoutes() {
+  // Curated route list (see the header comment): the sitemap now lists
+  // all 6,236 ayah pages for discovery and must NOT drive the prerender.
+  // Fall back to the sitemap only if the JSON file is missing (legacy
+  // behaviour) so an old checkout still renders something.
+  try {
+    const routes = JSON.parse(fs.readFileSync(PRERENDER_ROUTES_PATH, 'utf8'));
+    if (!Array.isArray(routes) || routes.length === 0) throw new Error('empty');
+    const seen = new Set();
+    const paths = [];
+    for (const p of routes) {
+      if (typeof p !== 'string' || !p.startsWith('/')) throw new Error(`bad route: ${JSON.stringify(p)}`);
+      if (seen.has(p)) continue;
+      seen.add(p);
+      paths.push(p);
+    }
+    for (const extra of EXTRA_ROUTES) {
+      if (!seen.has(extra)) {
+        seen.add(extra);
+        paths.push(extra);
+      }
+    }
+    return paths;
+  } catch (e) {
+    console.warn(`[prerender] WARNING cannot read ${PRERENDER_ROUTES_PATH} (${e.message}) — falling back to sitemap.xml`);
+  }
   const xml = fs.readFileSync(SITEMAP_PATH, 'utf8');
   const paths = [];
   const seen = new Set();

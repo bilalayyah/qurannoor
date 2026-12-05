@@ -43,15 +43,35 @@ jobs:
 
       - name: Validate sitemap XML + spot-check URLs
         # Parse public/sitemap.xml (stdlib only): every <loc> must be an
-        # https://qurannoor.com URL, and every non-homepage URL must have a
-        # matching prerendered file (the homepage '/' is served from the
-        # app shell, so it has no public/index.html). Then curl a small
-        # sample of the live URLs to confirm they resolve.
+        # https://qurannoor.com URL. Non-ayah URLs must have a matching
+        # prerendered file (the homepage '/' is served from the app shell,
+        # so it has no public/index.html). Ayah URLs are NOT prerendered
+        # (only 92 of 6,236 have snapshots; the rest are served by the SPA
+        # shell with per-ayah metadata injected by functions/_middleware.ts),
+        # so they are validated against server/chaptersCatalog.json instead:
+        # the slug must be the canonical slug of a chapter (same slugify as
+        # src/utils/slugs.ts toSurahSlug) and the number must be within
+        # that chapter's verse count. Then curl a small sample of the live
+        # URLs to confirm they resolve.
         run: |
           python3 - <<'PY'
+          import json
           import pathlib
+          import re
           import sys
           import xml.etree.ElementTree as ET
+
+
+          def to_surah_slug(name_simple):
+              s = name_simple.lower().replace("'", "").replace("`", "").replace("\u2019", "")
+              s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+              return s
+
+
+          catalog = json.loads(pathlib.Path("server/chaptersCatalog.json").read_text())
+          verse_counts = {to_surah_slug(ch["name_simple"]): ch["verses_count"] for ch in catalog}
+          assert len(verse_counts) == 114, f"catalog must list 114 chapters, found {len(verse_counts)}"
+          assert sum(verse_counts.values()) == 6236, "catalog verse total must be 6236"
 
           tree = ET.parse('public/sitemap.xml')
           ns = {'sm': 'http://www.sitemaps.org/schemas/sitemap/0.9'}
@@ -68,6 +88,15 @@ jobs:
               path = loc.removeprefix('https://qurannoor.com').strip('/')
               if not path:
                   continue  # homepage: served from the app shell
+              parts = path.split('/')
+              if parts[0] == 'ayah':
+                  if len(parts) != 3 or parts[1] not in verse_counts:
+                      print(f'ERROR: bad ayah URL in sitemap: {loc}')
+                      sys.exit(1)
+                  if not parts[2].isdigit() or not 1 <= int(parts[2]) <= verse_counts[parts[1]]:
+                      print(f'ERROR: ayah number out of range in sitemap: {loc}')
+                      sys.exit(1)
+                  continue
               if not (pathlib.Path('public') / path / 'index.html').is_file():
                   missing.append(loc)
           if missing:
@@ -75,7 +104,8 @@ jobs:
               for loc in missing:
                   print(f'  {loc}')
               sys.exit(1)
-          print('sitemap OK: all URLs are on qurannoor.com and prerendered.')
+          ayah = sum(1 for loc in locs if '/ayah/' in loc)
+          print(f'sitemap OK: {len(locs)} URLs on qurannoor.com, {ayah} ayah pages validated against the catalog.')
           PY
           for url in $(grep -o '<loc>[^<]*</loc>' public/sitemap.xml | sed 's/<[^>]*>//g' | head -5); do
             echo "Checking $url"
