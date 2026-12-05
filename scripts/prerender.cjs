@@ -693,11 +693,11 @@ async function renderRoute(browser, baseUrl, routePath, opts, attempt) {
     }
     // Defensive: no third-party ad/analytics script tag may ship in a
     // snapshot — EXCEPT the one intentional AdSense tag added 2026-11-30
-    // (second AdSense account, user order; script URL allowlisted below).
+    // (third AdSense account, user order 2026-12-05; script URL allowlisted below).
     // GA4 is still not wired, so gtag.js / google-analytics.com /
     // googletagmanager.com and any OTHER googlesyndication.com script
     // still fail the prerender.
-    const ADSENSE_SCRIPT_URL = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8467221788457598';
+    const ADSENSE_SCRIPT_URL = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7342625654735559';
     const thirdPartyScriptSrcs = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)]
       .map((m) => m[1])
       .filter((src) => /googlesyndication\.com|googletagmanager\.com|google-analytics\.com/.test(src));
