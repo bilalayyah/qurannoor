@@ -912,7 +912,7 @@ export function SurahReaderPage() {
                       {' · '}
                       <Link
                         to={`/juz/${surahJuzNumbers[0]}`}
-                        className="hover:underline underline-offset-4"
+                        className="underline underline-offset-4"
                         style={{ color: 'var(--gold)' }}
                       >
                         {juzRangeLabel}
@@ -1021,7 +1021,7 @@ export function SurahReaderPage() {
                               {idx > 0 ? ', ' : ''}
                               <Link
                                 to={`/juz/${jNum}`}
-                                className="hover:underline underline-offset-4"
+                                className="underline underline-offset-4"
                                 style={{ color: 'var(--accent-text)' }}
                               >
                                 {`Juz ${jNum}`}
@@ -1108,6 +1108,7 @@ export function SurahReaderPage() {
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
+                aria-label="Reader settings"
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-medium whitespace-nowrap"
                 style={{
                   borderColor: 'var(--border-subtle)',

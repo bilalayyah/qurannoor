@@ -29,6 +29,7 @@ import { getEmbeddedVersesByJuz } from '../utils/prerenderData';
 import type { Verse } from '../types/quran';
 import { toSurahSlug } from '../utils/slugs';
 import { getEnglishTranslation, stripHtmlTags } from '../utils/text';
+import { getJuzRangeLabel } from '../utils/juzRange';
 
 const CHUNK_SIZE = 15;
 
@@ -37,15 +38,38 @@ export function JuzReaderPage() {
   const juzId = Number(juzNumber);
   const isValidJuz = Number.isInteger(juzId) && juzId >= 1 && juzId <= 30;
 
+  const { chapters, juzs, settings, setIsSettingsOpen } = useReader();
+
+  // L1 (remaining-issues 2026-12-05): enrich the thin "Juz N" title with
+  // the surah range the Juz covers, from the API's own verse_mapping
+  // (e.g. "Juz 1 (Al-Fatihah 1 – Al-Baqarah 141) – QuranNoor").
+  // juzs/chapters are seeded from the embedded prerender data on first
+  // render, so the prerendered snapshot carries the enriched title; on
+  // client-side navigation the title updates once metadata loads.
+  // Falls back to the bare title while metadata is unavailable.
+  const juzMeta = useMemo(
+    () => (isValidJuz ? juzs.find((j) => j.juz_number === juzId) : undefined),
+    [isValidJuz, juzs, juzId]
+  );
+  const juzRangeLabel = useMemo(
+    () => (juzMeta ? getJuzRangeLabel(juzMeta, chapters) : null),
+    [juzMeta, chapters]
+  );
+
   usePageMetadata({
-    title: isValidJuz ? `Juz ${juzId} – QuranNoor` : 'Juz Reader – QuranNoor',
+    title: isValidJuz
+      ? juzRangeLabel
+        ? `Juz ${juzId} (${juzRangeLabel}) – QuranNoor`
+        : `Juz ${juzId} – QuranNoor`
+      : 'Juz Reader – QuranNoor',
     description: isValidJuz
-      ? `Read and listen to Juz ${juzId} of the Noble Quran on QuranNoor.com with authentic Uthmani Arabic script and English translation.`
+      ? juzRangeLabel
+        ? `Read and listen to Juz ${juzId} (${juzRangeLabel}) of the Noble Quran on QuranNoor.com with authentic Uthmani Arabic script and English translation.`
+        : `Read and listen to Juz ${juzId} of the Noble Quran on QuranNoor.com with authentic Uthmani Arabic script and English translation.`
       : 'Read the Noble Quran by Juz on QuranNoor.com.',
     canonicalPath: isValidJuz ? `/juz/${juzId}` : undefined,
   });
 
-  const { chapters, juzs, settings, setIsSettingsOpen } = useReader();
   const {
     playAyah,
     updateQueue,
@@ -564,7 +588,6 @@ export function JuzReaderPage() {
     };
   }, [cancelPageAdvance]);
 
-  const juzMeta = juzs.find((j) => j.juz_number === juzId);
   const maxVerseCount = juzMeta?.verses_count || totalJuzVerses || verses.length;
 
   const mappedChapters = useMemo(() => {

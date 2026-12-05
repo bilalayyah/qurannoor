@@ -436,6 +436,30 @@ function sanitizePrerenderedHtml(html, baseUrl) {
   // stripping it — stripping left root-relative canonical / og:url /
   // og:image / twitter:image / BreadcrumbList URLs in all 185 files.
   out = out.split(baseUrl).join(SITE_ORIGIN);
+  // #14 (remaining-issues 2026-12-05): STRIP THE PRAYER COUNTDOWN PILL.
+  // The Header pill (Header.tsx: pillMounted + prayer-data fetch) mounts
+  // only after an effect + an async API call, so the client's FIRST
+  // render never contains it — but this prerender waits for the app to
+  // render + 900ms to settle, during which the prayer fetch can complete
+  // and the pill mounts into the captured HTML (live countdown text,
+  // e.g. "Fajr in 5h 58m 43s"). A snapshot containing the pill then
+  // throws React #418 on every hydration (first client render has no
+  // pill; the countdown text would be stale anyway) — 210/274 snapshots
+  // in the 2026-12-05 run. The pill is client-only dynamic chrome: it
+  // re-appears via effects immediately after hydration, so stripping it
+  // here restores the known-good live behaviour (Dec 4 snapshots ship
+  // without it) with zero content loss. Only the pill is removed: the
+  // <a> carrying BOTH href="/prayer-times" AND the pill's
+  // "rounded-full border" classes. The nav/footer Prayer Times links
+  // (no rounded-full) are static and are left untouched.
+  out = out.replace(
+    /<a\b[^>]*rounded-full[^>]*href="\/prayer-times"[^>]*>.*?<\/a>/g,
+    ''
+  );
+  out = out.replace(
+    /<a\b[^>]*href="\/prayer-times"[^>]*rounded-full[^>]*>.*?<\/a>/g,
+    ''
+  );
   // H-1 (iteration 2): React's hydrateRoot needs Suspense boundary markers
   // (<!--$--> ... <!--/$-->) around the <Suspense> content to hydrate it.
   // The app renders every route behind ONE <Suspense> that is the sole

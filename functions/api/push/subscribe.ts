@@ -24,6 +24,13 @@ interface SubscriptionPayload {
   };
 }
 
+interface StoredSubscription {
+  endpoint?: string;
+  expirationTime?: number | null;
+  keys?: { p256dh?: string; auth?: string };
+  createdAt?: string;
+}
+
 const JSON_HEADERS = {
   'Content-Type': 'application/json',
   'Cache-Control': 'no-store',
@@ -91,16 +98,11 @@ export const onRequestPost = async (context: {
     );
   }
 
-  // M-10: rate-limit subscriptions (10/hour/IP) before parsing the body.
-  if (!(await checkPushRateLimit(env.PUSH_KV, request, 'subscribe', 10, 3600))) {
-    return new Response(
-      JSON.stringify({ ok: false, error: 'Too many subscription attempts. Please try again later.' }),
-      { status: 429, headers: JSON_HEADERS }
-    );
-  }
-
   // M-10: size cap — a subscription (endpoint + keys) is a few hundred bytes.
   // Read as text first so an oversized body is rejected before JSON parsing.
+  // Validation runs before any KV access, so invalid requests cost zero
+  // KV operations (the old code also rate-limited before parsing, burning
+  // a KV put on every malformed request).
   let body: SubscriptionPayload;
   try {
     const text = await request.text();
@@ -147,17 +149,70 @@ export const onRequestPost = async (context: {
     );
   }
 
+  // M-5 (remaining-issues 2026-12-05): DEDUP BEFORE any KV write.
+  // The old code rate-limited first (1 KV put for the counter) and then
+  // unconditionally rewrote the subscription record (a 2nd KV put) on
+  // EVERY subscribe — including repeats of an identical subscription.
+  // With the free tier's 1,000 KV writes/day shared by this namespace,
+  // repeated subscribes burned quota for zero benefit.
+  //
+  // New order, cheapest first (KV reads are 100x the free daily budget
+  // of writes, so a GET-first dedup is the right trade):
+  //   1. Validate the body + https endpoint (no KV at all).
+  //   2. GET the stored record; if endpoint + keys + expirationTime are
+  //      identical, return 200 { duplicate: true } with ZERO KV puts —
+  //      not even the rate-limit counter. A duplicate is a no-op, and
+  //      rate-limiting a no-op only burns the quota it is meant to protect.
+  //      (Abuse note: a duplicate flood costs KV GETs only, and only for
+  //      an endpoint the caller already knows; the 100k/day free read
+  //      budget absorbs it. New/changed subscriptions are still limited.)
+  //   3. Only for a NEW or CHANGED subscription: rate-limit (10/hour/IP,
+  //      fail-open) and then write the record once.
+  // createdAt is preserved across re-subscribes; updatedAt moves only
+  // when the record actually changes.
   try {
     const id = await hashEndpoint(endpoint);
     const kvKey = `sub:${id}`;
     const existingRaw = await env.PUSH_KV.get(kvKey);
-    const existing = existingRaw ? (JSON.parse(existingRaw) as { createdAt?: string }) : null;
+    let existing: StoredSubscription | null = null;
+    if (existingRaw) {
+      try {
+        existing = JSON.parse(existingRaw) as StoredSubscription;
+      } catch {
+        // Corrupt stored record: treat as absent and rewrite below.
+        existing = null;
+      }
+    }
+
+    const nextExpirationTime =
+      typeof rawSub.expirationTime === 'number' ? rawSub.expirationTime : null;
+
+    if (
+      existing &&
+      existing.endpoint === endpoint &&
+      existing.keys?.p256dh === p256dh &&
+      existing.keys?.auth === auth &&
+      (existing.expirationTime ?? null) === nextExpirationTime
+    ) {
+      return new Response(JSON.stringify({ ok: true, id, duplicate: true }), {
+        status: 200,
+        headers: JSON_HEADERS,
+      });
+    }
+
+    // New or changed subscription: rate-limit before the write.
+    if (!(await checkPushRateLimit(env.PUSH_KV, request, 'subscribe', 10, 3600))) {
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Too many subscription attempts. Please try again later.' }),
+        { status: 429, headers: JSON_HEADERS }
+      );
+    }
+
     const now = new Date().toISOString();
 
     const record = {
       endpoint,
-      expirationTime:
-        typeof rawSub.expirationTime === 'number' ? rawSub.expirationTime : null,
+      expirationTime: nextExpirationTime,
       keys: { p256dh, auth },
       createdAt: existing?.createdAt || now,
       updatedAt: now,
@@ -166,7 +221,7 @@ export const onRequestPost = async (context: {
     await env.PUSH_KV.put(kvKey, JSON.stringify(record));
 
     return new Response(
-      JSON.stringify({ ok: true, id }),
+      JSON.stringify({ ok: true, id, duplicate: false }),
       { status: 200, headers: JSON_HEADERS }
     );
   } catch (err) {
