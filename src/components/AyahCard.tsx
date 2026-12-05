@@ -13,7 +13,7 @@ import {
   Share2,
   Volume2,
 } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAudio, type PlayableAyah } from '../context/AudioContext';
 import { useReader } from '../context/ReaderContext';
@@ -29,7 +29,15 @@ import {
   toArabicIndicDigits,
 } from '../utils/text';
 import { AyahTafsirSection } from './AyahTafsirSection';
-import { ShareAyahPhotoModal } from './ShareAyahPhotoModal';
+
+// Perf 1.3a (2026-12-05): ShareAyahPhotoModal (+ html-to-image) is lazy-loaded
+// behind the share tap, so it is NOT in the initial reader chunk. The modal
+// is a named export, hence the .then() adapter. It is never rendered during
+// prerender (photoModalOpen starts false), so no Suspense fallback can leak
+// into snapshots or hydration.
+const ShareAyahPhotoModal = lazy(() =>
+  import('./ShareAyahPhotoModal').then((m) => ({ default: m.ShareAyahPhotoModal })),
+);
 
 interface AyahCardProps {
   verse: Verse;
@@ -690,14 +698,16 @@ export function AyahCard({
         <AyahTafsirSection verseKey={verse.verse_key} isExpanded={tafsirOpen} />
       )}
       {photoModalOpen && (
-        <ShareAyahPhotoModal
-          isOpen={photoModalOpen}
-          onClose={() => setPhotoModalOpen(false)}
-          verse={verse}
-          chapterName={chapterName}
-          arabicText={arabicText}
-          translationText={cleanTranslation}
-        />
+        <Suspense fallback={null}>
+          <ShareAyahPhotoModal
+            isOpen={photoModalOpen}
+            onClose={() => setPhotoModalOpen(false)}
+            verse={verse}
+            chapterName={chapterName}
+            arabicText={arabicText}
+            translationText={cleanTranslation}
+          />
+        </Suspense>
       )}
     </article>
   );
