@@ -6,13 +6,17 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
-    "build": "vite build",
+    "build": "vite build && node scripts/generate-ayah-pages.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint:worker": "npm --prefix workers/push-worker run typecheck",
     "typecheck": "tsc --noEmit",
     "prerender": "node scripts/prerender.cjs",
-    "sitemap": "node scripts/generate-sitemap.mjs"
+    "sitemap": "node scripts/generate-sitemap.mjs",
+    "generate:ayah": "node scripts/generate-ayah-pages.mjs",
+    "verify:index": "node scripts/verify-quran-index.mjs",
+    "harvest:ayah-pages": "node scripts/harvest-ayah-pages.mjs",
+    "harvest:ayah-words": "node scripts/harvest-ayah-words.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
