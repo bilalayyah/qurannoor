@@ -697,7 +697,7 @@ async function renderRoute(browser, baseUrl, routePath, opts, attempt) {
     // GA4 is still not wired, so gtag.js / google-analytics.com /
     // googletagmanager.com and any OTHER googlesyndication.com script
     // still fail the prerender.
-    const ADSENSE_SCRIPT_URL = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7342625654735559';
+    const ADSENSE_SCRIPT_URL = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7944130509535284';
     const thirdPartyScriptSrcs = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)]
       .map((m) => m[1])
       .filter((src) => /googlesyndication\.com|googletagmanager\.com|google-analytics\.com/.test(src));
