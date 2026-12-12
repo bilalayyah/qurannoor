@@ -15,16 +15,16 @@
  * recitations, translations) copied verbatim from a committed snapshot;
  * verses:by_key:<key>:20:7 constructed from the search index (Arabic =
  * verbatim text_qpc_hafs end-marker-stripped, English = Saheeh
- * International). The seed verse intentionally has NO words array:
- * AyahCard then renders the plain-Arabic fallback, which is exactly
- * what the template bakes in — first-render parity by construction.
- * No all-8-translations or tafsir seed: those sections render their
- * unseeded first state (hidden / loading) and fetch after hydration,
- * exactly as on today's shell-served pages.
- *
- * Static HTML carries the plain-Arabic fallback (no word buttons);
- * Word-by-Word, all-8 translations and tafsir load post-hydration,
- * as verified on the pilot preview (2026-12-12).
+ * International) plus the real `words` array reconstructed from
+ * server/ayahWords.json (public-API harvest,
+ * scripts/harvest-ayah-words.mjs; cross-validated field-by-field
+ * against all 92 snapshot seeds). With words seeded, AyahCard renders
+ * word buttons and AyahPage renders the Word by Word section on first
+ * render — the template bakes exactly that markup (word Arabic =
+ * text_qpc_hafs verbatim via getWordArabicText), so first-render
+ * parity holds by construction. No all-8-translations or tafsir seed:
+ * those sections render their unseeded first state (hidden / loading)
+ * and fetch after hydration, exactly as on today's shell-served pages.
  *
  * Data integrity: run scripts/verify-quran-index.mjs first (byte-compare
  * vs public API). This generator is offline and deterministic; it never
@@ -113,6 +113,56 @@ const featuredSection = (items) =>
   items.length === 0
     ? ''
     : `<section class="rounded-2xl border p-5 flex flex-wrap items-center justify-between gap-3" style="background-color: var(--bg-surface); border-color: var(--border-subtle);"><span class="text-xs font-medium" style="color: var(--text-secondary);">Featured Passage Collection:</span><div class="flex flex-wrap gap-3">${items.join('')}</div></section>`;
+
+// AyahCard word button + AyahPage Word by Word section markup, copied
+// verbatim from committed snapshots (public/ayah/al-ikhlas/1/index.html).
+// Word Arabic is text_qpc_hafs verbatim (getWordArabicText preference);
+// fonts/classes are the snapshot's own — never altered here.
+const wordButton = (word) =>
+  `<button type="button" data-wbw-word="true" aria-label="Word: ${word.text_qpc_hafs} (${escapeHtml(word.translation?.text || '')})" class="inline cursor-pointer rounded border-0 p-0 m-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 focus:outline-none">${word.text_qpc_hafs}</button>`;
+const wordByWordItem = (word) =>
+  `<li class="rounded-xl border p-3 text-center" style="border-color: var(--border-subtle);"><p dir="rtl" lang="ar" translate="no" class="notranslate font-quran-uthmanic text-xl leading-relaxed" style="color: var(--text-primary);">${word.text_qpc_hafs}</p>${
+    word.transliteration?.text
+      ? `<p class="mt-1 text-xs italic" style="color: var(--text-secondary);">${escapeHtml(word.transliteration.text)}</p>`
+      : ''
+  }${
+    word.translation?.text
+      ? `<p class="text-xs font-medium" style="color: var(--text-primary);">${escapeHtml(word.translation.text)}</p>`
+      : ''
+  }</li>`;
+const wordByWordSection = (ayah, words) =>
+  `<section aria-label="Word by word" class="rounded-2xl border p-5 sm:p-6 space-y-4" style="background-color: var(--bg-surface); border-color: var(--border-subtle);"><div class="space-y-1"><h2 class="text-lg font-semibold tracking-tight" style="color: var(--text-primary);">Word by Word</h2><p class="text-xs leading-relaxed" style="color: var(--text-secondary);">Each word of Ayah ${ayah} with its transliteration and English meaning.</p></div><ul class="grid grid-cols-2 sm:grid-cols-3 gap-3">${words.map(wordByWordItem).join('')}</ul></section>`;
+
+/**
+ * Reconstruct API word objects from server/ayahWords.json tuples
+ * [id, charType, text_qpc_hafs, text_uthmani, text_indopak,
+ * text_uthmani_tajweed, text, translation, transliteration]
+ * (null variant = identical to text_qpc_hafs). audio_url follows the
+ * API pattern wbw/SSS_AAA_PPP.mp3 (null for the end marker);
+ * line_number is omitted — the client never reads it.
+ */
+function reconstructWords(tuples, chapterId, ayah, pageNumber) {
+  return tuples.map((t, j) => {
+    const [id, charType, qpc, uthmani, indopak, tajweed, text, translation, transliteration] = t;
+    return {
+      id,
+      position: j + 1,
+      audio_url:
+        charType === 1
+          ? null
+          : `wbw/${String(chapterId).padStart(3, '0')}_${String(ayah).padStart(3, '0')}_${String(j + 1).padStart(3, '0')}.mp3`,
+      char_type_name: charType === 1 ? 'end' : 'word',
+      text_qpc_hafs: qpc,
+      text_uthmani: uthmani ?? qpc,
+      text_indopak: indopak ?? qpc,
+      text_uthmani_tajweed: tajweed ?? qpc,
+      page_number: pageNumber,
+      text: text ?? qpc,
+      translation: { text: translation, language_name: 'english' },
+      transliteration: { text: transliteration, language_name: 'english' },
+    };
+  });
+}
 
 /**
  * Parse POPULAR_SECTIONS from src/utils/slugs.ts (source of truth for
@@ -227,6 +277,53 @@ function main() {
     }
   }
 
+  // Per-ayah word-by-word tuples (offline harvest,
+  // scripts/harvest-ayah-words.mjs). Validated fully here: structure,
+  // counts, char types, zero U+06DF in text_qpc_hafs, and the word
+  // character sequence reproducing the search-index Arabic
+  // (whitespace aside — verse orthography joins a few forms that word
+  // segmentation splits, e.g. 15:7). Corrupt data aborts the build.
+  const ayahWords = JSON.parse(readFileSync(path.join(repoRoot, 'server/ayahWords.json'), 'utf8')).words;
+  const stripWs = (s) => s.replace(/\s+/g, '');
+  let wordsTotal = 0;
+  for (const chapter of catalog) {
+    const chapterWords = ayahWords?.[String(chapter.id)];
+    if (!Array.isArray(chapterWords) || chapterWords.length !== chapter.verses_count) {
+      fail(`ayahWords chapter ${chapter.id}: ${chapterWords?.length} ayahs, expected ${chapter.verses_count}`);
+    }
+    chapterWords.forEach((tuples, i) => {
+      const verseKey = `${chapter.id}:${i + 1}`;
+      if (!Array.isArray(tuples) || tuples.length < 2) {
+        fail(`ayahWords ${verseKey}: ${tuples?.length} entries, expected >= 2`);
+      }
+      const seenIds = new Set();
+      tuples.forEach((t, j) => {
+        if (!Array.isArray(t) || t.length !== 9) fail(`ayahWords ${verseKey} word ${j}: bad tuple`);
+        const [id, charType, qpc] = t;
+        if (!Number.isInteger(id) || id < 1 || seenIds.has(id)) {
+          fail(`ayahWords ${verseKey}: bad or duplicate word id ${id}`);
+        }
+        seenIds.add(id);
+        const expectedType = j === tuples.length - 1 ? 1 : 0;
+        if (charType !== expectedType) {
+          fail(`ayahWords ${verseKey} word ${j}: charType ${charType}, expected ${expectedType}`);
+        }
+        if (!qpc || /[<>&]/.test(qpc)) fail(`ayahWords ${verseKey} word ${j}: bad text_qpc_hafs`);
+        if (qpc.includes('\u06DF')) fail(`ayahWords ${verseKey} word ${j}: U+06DF in text_qpc_hafs`);
+      });
+      const joined = tuples
+        .filter((t) => t[1] === 0)
+        .map((t) => t[2])
+        .join(' ');
+      const indexArabic = indexByKey.get(verseKey)?.[1];
+      if (!indexArabic || stripWs(joined) !== stripWs(indexArabic)) {
+        fail(`ayahWords ${verseKey}: word text_qpc_hafs != search-index Arabic`);
+      }
+      wordsTotal += tuples.length - 1;
+    });
+  }
+  if (wordsTotal !== 77429) fail(`ayahWords total words ${wordsTotal}, expected 77429`);
+
   const popularSections = parsePopularSections();
 
   const juzsCatalog = JSON.parse(readFileSync(path.join(repoRoot, 'server/juzsCatalog.json'), 'utf8'));
@@ -338,6 +435,14 @@ function main() {
       fail(`JSON-LD for ${verseKey} contains </script`);
     }
 
+    const words = reconstructWords(
+      ayahWords[String(chapterId)][ayah - 1],
+      chapterId,
+      ayah,
+      pageNumber
+    );
+    const contentWords = words.filter((w) => w.char_type_name === 'word');
+
     const seed = {
       ...metadataSeed,
       [`verses:by_key:${verseKey}:${DEFAULT_TRANSLATION_ID}:${DEFAULT_RECITER_ID}`]: {
@@ -347,6 +452,7 @@ function main() {
           text_qpc_hafs: arabic,
           page_number: pageNumber,
           juz_number: juz,
+          words,
           audio: {
             url:
               `https://verses.quran.com/Alafasy/mp3/` +
@@ -412,12 +518,16 @@ function main() {
       CHAPTER_ID: String(chapterId),
       VERSES_COUNT: String(chapter.verses_count),
       AYAH_N: String(ayah),
-      AYAH_N_ARABIC: toArabicIndicDigits(ayah),
       VERSE_KEY: verseKey,
       JUZ_N: String(juz),
       PAGE_N: String(pageNumber),
-      ARABIC: arabic,
+      // AyahCard first render with seeded words: one button per word
+      // (each followed by a space, Fragment {' '}), then the end span.
+      ARABIC_WORDS:
+        contentWords.map((w) => `${wordButton(w)} `).join('') +
+        `<span class="inline-block select-none px-1 text-[0.76em] font-normal" aria-label="Ayah ${ayah}" style="color: var(--gold);"> ﴿${toArabicIndicDigits(ayah)}﴾</span>`,
       TRANSLATION: escapeHtml(english),
+      WORD_BY_WORD_SECTION: wordByWordSection(ayah, contentWords),
       RELATED_ITEMS: related.join(''),
       FEATURED_SECTION: featuredSection(featured),
       NAV_PREV: ayah > 1 ? navPrev(slug, ayah - 1) : '<div></div>',
@@ -441,6 +551,19 @@ function main() {
       fail(`${verseKey}: self-canonical missing`);
     }
     if (!html.includes('id="__prerender-data__"')) fail(`${verseKey}: seed marker missing`);
+    if (!seedJson.includes('"words":')) fail(`${verseKey}: seed words missing`);
+    if (!html.includes('<section aria-label="Word by word"')) {
+      fail(`${verseKey}: Word by Word section missing`);
+    }
+    const buttonCount = (html.match(/data-wbw-word="true"/g) || []).length;
+    if (buttonCount !== contentWords.length) {
+      fail(`${verseKey}: ${buttonCount} word buttons, expected ${contentWords.length}`);
+    }
+    for (const word of contentWords) {
+      if (!html.includes(word.text_qpc_hafs)) {
+        fail(`${verseKey}: word ${word.id} text_qpc_hafs missing from HTML`);
+      }
+    }
     if (!html.includes(`<title>${escapeHtml(title)}</title>`)) fail(`${verseKey}: title mismatch`);
 
     const outPath = path.join(distDir, 'ayah', slug, String(ayah), 'index.html');

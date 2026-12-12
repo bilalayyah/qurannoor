@@ -15,7 +15,8 @@
     "sitemap": "node scripts/generate-sitemap.mjs",
     "generate:ayah": "node scripts/generate-ayah-pages.mjs",
     "verify:index": "node scripts/verify-quran-index.mjs",
-    "harvest:ayah-pages": "node scripts/harvest-ayah-pages.mjs"
+    "harvest:ayah-pages": "node scripts/harvest-ayah-pages.mjs",
+    "harvest:ayah-words": "node scripts/harvest-ayah-words.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
