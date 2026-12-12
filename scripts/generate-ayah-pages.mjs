@@ -22,10 +22,9 @@
  * unseeded first state (hidden / loading) and fetch after hydration,
  * exactly as on today's shell-served pages.
  *
- * Known content difference vs Chromium snapshots: Word-by-Word section
- * does not appear on generated pages (seeded verse is final; AyahPage
- * does not refetch when seeded). All-8 translations + tafsir still
- * load post-hydration. See pilot report / Phase 2 decision.
+ * Static HTML carries the plain-Arabic fallback (no word buttons);
+ * Word-by-Word, all-8 translations and tafsir load post-hydration,
+ * as verified on the pilot preview (2026-12-12).
  *
  * Data integrity: run scripts/verify-quran-index.mjs first (byte-compare
  * vs public API). This generator is offline and deterministic; it never
@@ -33,26 +32,35 @@
  *
  * Usage:
  *   node scripts/generate-ayah-pages.mjs [--surah <id>] [--include-existing]
- * Default (pilot): Surah 105 (Al-Fil) only, skipping ayahs that already
- * have a committed snapshot under public/. --include-existing also
- * generates those into dist/ (dist only; committed snapshots untouched)
- * for diffing generated vs Chromium snapshot of the same ayah.
- * Phase 2 will widen the default to all chapters — see TODOs below.
+ * Default (Phase 2): all 114 chapters, skipping the 92 ayahs that
+ * already have a committed snapshot under public/ — 6,144 generated
+ * files, 6,236 total ayah files in dist/. --surah limits generation to
+ * one chapter (debugging); --include-existing also generates snapshot
+ * ayahs into dist/ (dist only; committed snapshots untouched) for
+ * diffing generated vs Chromium snapshot of the same ayah.
+ *
+ * Per-ayah mushaf page numbers come from server/ayahPages.json
+ * (one-time public-API harvest, scripts/harvest-ayah-pages.mjs).
+ * Related/featured popular-section items are parsed from
+ * POPULAR_SECTIONS in src/utils/slugs.ts and emitted with the exact
+ * markup AyahPage renders, so first-render parity holds on popular
+ * chapters too. Fonts are never touched: the template head (incl.
+ * UthmanicHafs preload) is cloned verbatim from a snapshot and the
+ * generator asserts font references match the reference snapshot.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PILOT_CHAPTER_ID = 105; // Al-Fil, 5 ayahs (user picked a small surah)
 const REFERENCE_SNAPSHOT = 'public/ayah/al-fil/1/index.html';
 const DEFAULT_TRANSLATION_ID = 20; // Saheeh International
 const DEFAULT_RECITER_ID = 7; // Mishary Rashid al-Afasy
 
 const args = process.argv.slice(2);
 const surahArg = args.indexOf('--surah');
-const chapterId = surahArg >= 0 ? Number(args[surahArg + 1]) : PILOT_CHAPTER_ID;
+const onlyChapterId = surahArg >= 0 ? Number(args[surahArg + 1]) : null;
 const includeExisting = args.includes('--include-existing');
 const distDir = path.join(repoRoot, 'dist');
 
@@ -95,8 +103,67 @@ function juzForVerse(juzsCatalog, chapter, ayah) {
 
 // Markup patterns copied verbatim from committed snapshots
 // (public/ayah/al-ikhlas/2/index.html nav + related items).
-const relatedItem = (href, label) =>
-  `<a class="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-medium hover:underline underline-offset-4" href="${href}" data-discover="true" style="border-color: var(--border-subtle); color: var(--accent-text);"><span>${label}</span></a>`;
+const relatedItem = (href, label, note) =>
+  `<a class="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-medium hover:underline underline-offset-4" href="${href}" data-discover="true" style="border-color: var(--border-subtle); color: var(--accent-text);"><span>${escapeHtml(label)}</span>${
+    note ? `<span style="color: var(--text-secondary);">· ${escapeHtml(note)}</span>` : ''
+  }</a>`;
+const featuredItem = (href, label) =>
+  `<a class="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium hover:underline underline-offset-4" href="${href}" data-discover="true" style="color: var(--accent-text);"><span>${escapeHtml(label)}</span><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right h-3.5 w-3.5" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg></a>`;
+const featuredSection = (items) =>
+  items.length === 0
+    ? ''
+    : `<section class="rounded-2xl border p-5 flex flex-wrap items-center justify-between gap-3" style="background-color: var(--bg-surface); border-color: var(--border-subtle);"><span class="text-xs font-medium" style="color: var(--text-secondary);">Featured Passage Collection:</span><div class="flex flex-wrap gap-3">${items.join('')}</div></section>`;
+
+/**
+ * Parse POPULAR_SECTIONS from src/utils/slugs.ts (source of truth for
+ * AyahPage related/featured items) without importing TS. Fails loudly
+ * if the shape changes, rather than emitting a Related list that
+ * differs from the client's first render.
+ */
+function parsePopularSections() {
+  const src = readFileSync(path.join(repoRoot, 'src/utils/slugs.ts'), 'utf8');
+  const start = src.indexOf('export const POPULAR_SECTIONS');
+  if (start < 0) fail('POPULAR_SECTIONS not found in src/utils/slugs.ts');
+  const block = src.slice(start);
+  const items = [];
+  const objectRe = /\{([^{}]*)\}/g;
+  let m;
+  while ((m = objectRe.exec(block)) !== null) {
+    const body = m[1];
+    const field = (name) => body.match(new RegExp(`${name}:\\s*'([^']*)'`))?.[1];
+    const slug = field('slug');
+    if (!slug) continue;
+    const verseKeysRaw = body.match(/verseKeys:\s*\[([^\]]*)\]/)?.[1];
+    items.push({
+      slug,
+      title: field('title'),
+      subtitle: field('subtitle'),
+      referenceLabel: field('referenceLabel'),
+      type: field('type'),
+      chapterId: Number(body.match(/chapterId:\s*(\d+)/)?.[1]),
+      verseKeys: verseKeysRaw
+        ? [...verseKeysRaw.matchAll(/'(\d+:\d+)'/g)].map((x) => x[1])
+        : undefined,
+    });
+  }
+  if (items.length !== 10) fail(`POPULAR_SECTIONS parsed ${items.length} items, expected 10`);
+  for (const item of items) {
+    if (!item.title || !item.subtitle || !item.referenceLabel || !item.type || !item.chapterId) {
+      fail(`POPULAR_SECTIONS item ${item.slug} missing fields`);
+    }
+    if ((item.type === 'verse' || item.type === 'range') && !item.verseKeys?.length) {
+      fail(`POPULAR_SECTIONS item ${item.slug} missing verseKeys`);
+    }
+  }
+  return items;
+}
+
+/** Font <link> tags (preloads + font stylesheets) from an HTML head. */
+function fontLinks(html) {
+  return [...html.matchAll(/<link[^>]+>/g)]
+    .map((x) => x[0])
+    .filter((tag) => /as="font"|fonts\.googleapis\.com|fonts\.gstatic\.com|UthmanicHafs/.test(tag));
+}
 const navPrev = (slug, n) =>
   `<a class="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-medium tabular-nums" href="/ayah/${slug}/${n}" data-discover="true" style="background-color: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-left h-4 w-4" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg><span>Ayah ${n}</span></a>`;
 const navNext = (slug, n) =>
@@ -109,31 +176,58 @@ function main() {
   const indexByKey = new Map(rows.map((r) => [r[0], r]));
 
   const catalog = JSON.parse(readFileSync(path.join(repoRoot, 'server/chaptersCatalog.json'), 'utf8'));
-  const chapter = catalog.find((c) => c.id === chapterId);
-  if (!chapter) fail(`chapter ${chapterId} not in catalog`);
-  const slug = toSurahSlug(chapter.name_simple);
-
-  // TODO(Phase 2): per-ayah mushaf page mapping data file (one-time public
-  // API harvest, committed). Until then only single-page chapters can be
-  // generated with exact AyahCard "Page N" parity.
-  if (!Array.isArray(chapter.pages) || chapter.pages[0] !== chapter.pages[1]) {
-    fail(
-      `chapter ${chapterId} spans pages ${chapter.pages}; per-ayah page mapping not yet available (Phase 2)`
-    );
+  if (!Array.isArray(catalog) || catalog.length !== 114) {
+    fail(`catalog chapters ${catalog?.length}, expected 114`);
   }
-  const pageNumber = chapter.pages[0];
+  const catalogTotal = catalog.reduce((sum, c) => sum + c.verses_count, 0);
+  if (catalogTotal !== 6236) fail(`catalog verse total ${catalogTotal}, expected 6236`);
+  const slugs = catalog.map((c) => toSurahSlug(c.name_simple));
+  if (new Set(slugs).size !== 114) fail('chapter slugs are not unique');
+  if (indexByKey.size !== 6236) fail(`search index unique keys ${indexByKey.size}, expected 6236`);
 
-  // TODO(Phase 2): related-ayah popular-section items (POPULAR_SECTIONS in
-  // src/utils/slugs.ts) are not generated yet. Fail loudly rather than
-  // ship a Related list that differs from the client's first render.
-  const slugsSrc = readFileSync(path.join(repoRoot, 'src/utils/slugs.ts'), 'utf8');
-  const popularBlock = slugsSrc.slice(slugsSrc.indexOf('POPULAR_SECTIONS'));
-  const popularChapterIds = new Set(
-    [...popularBlock.matchAll(/chapterId:\s*(\d+)/g)].map((m) => Number(m[1]))
-  );
-  if (popularChapterIds.has(chapterId)) {
-    fail(`chapter ${chapterId} has POPULAR_SECTIONS related items; generator does not emit them yet (Phase 2)`);
+  const chapters = onlyChapterId
+    ? catalog.filter((c) => c.id === onlyChapterId)
+    : catalog;
+  if (chapters.length === 0) fail(`chapter ${onlyChapterId} not in catalog`);
+
+  // Per-ayah mushaf page numbers (offline mapping, harvested once from
+  // the public API — scripts/harvest-ayah-pages.mjs). Validated fully
+  // here so a corrupt mapping aborts the build instead of shipping
+  // wrong "Page N" labels.
+  const ayahPages = JSON.parse(readFileSync(path.join(repoRoot, 'server/ayahPages.json'), 'utf8')).pages;
+  let mappedTotal = 0;
+  for (const chapter of catalog) {
+    const chapterPages = ayahPages?.[String(chapter.id)];
+    if (!Array.isArray(chapterPages) || chapterPages.length !== chapter.verses_count) {
+      fail(`ayahPages chapter ${chapter.id}: ${chapterPages?.length} entries, expected ${chapter.verses_count}`);
+    }
+    for (let i = 0; i < chapterPages.length; i += 1) {
+      const page = chapterPages[i];
+      if (!Number.isInteger(page) || page < 1 || page > 604) {
+        fail(`ayahPages ${chapter.id}:${i + 1}: bad page ${page}`);
+      }
+      if (i > 0 && page < chapterPages[i - 1]) {
+        fail(`ayahPages chapter ${chapter.id}: pages decrease at ayah ${i + 1}`);
+      }
+    }
+    if (chapterPages[0] !== chapter.pages[0] || chapterPages.at(-1) !== chapter.pages[1]) {
+      fail(
+        `ayahPages chapter ${chapter.id}: range ${chapterPages[0]}-${chapterPages.at(-1)} ` +
+          `vs catalog ${chapter.pages[0]}-${chapter.pages[1]}`
+      );
+    }
+    mappedTotal += chapterPages.length;
   }
+  if (mappedTotal !== 6236) fail(`ayahPages total ${mappedTotal}, expected 6236`);
+  const anchors = { '1:1': 1, '2:255': 42, '114:6': 604 };
+  for (const [key, expected] of Object.entries(anchors)) {
+    const [cid, ayah] = key.split(':').map(Number);
+    if (ayahPages[String(cid)][ayah - 1] !== expected) {
+      fail(`ayahPages anchor ${key}: page ${ayahPages[String(cid)][ayah - 1]}, expected ${expected}`);
+    }
+  }
+
+  const popularSections = parsePopularSections();
 
   const juzsCatalog = JSON.parse(readFileSync(path.join(repoRoot, 'server/juzsCatalog.json'), 'utf8'));
 
@@ -143,6 +237,14 @@ function main() {
 
   // Metadata seed copied verbatim from a committed snapshot.
   const refHtml = readFileSync(path.join(repoRoot, REFERENCE_SNAPSHOT), 'utf8');
+  // Font parity (user rule 2026-12-12: fonts stay exactly as they are):
+  // template font preloads/stylesheets must be identical to the
+  // reference snapshot's. Any drift aborts the build.
+  const templateFonts = fontLinks(template);
+  const referenceFonts = fontLinks(refHtml);
+  if (JSON.stringify(templateFonts) !== JSON.stringify(referenceFonts)) {
+    fail('template font links differ from reference snapshot — fonts must not change');
+  }
   const seedMatch = refHtml.match(/<script id="__prerender-data__" type="application\/json">(.*?)<\/script>/s);
   if (!seedMatch) fail(`no __prerender-data__ seed in ${REFERENCE_SNAPSHOT}`);
   const refSeed = JSON.parse(seedMatch[1]);
@@ -169,9 +271,19 @@ function main() {
     return [inTemplate, inDist];
   });
 
+  const jobs = chapters.flatMap((chapter) =>
+    Array.from({ length: chapter.verses_count }, (_, i) => ({
+      chapter,
+      chapterId: chapter.id,
+      slug: toSurahSlug(chapter.name_simple),
+      ayah: i + 1,
+    }))
+  );
   let generated = 0;
+  let generatedBytes = 0;
   let skipped = 0;
-  for (let ayah = 1; ayah <= chapter.verses_count; ayah += 1) {
+  const generatedPaths = new Set();
+  for (const { chapter, chapterId, slug, ayah } of jobs) {
     const verseKey = `${chapterId}:${ayah}`;
     const row = indexByKey.get(verseKey);
     if (!row) fail(`search index missing ${verseKey}`);
@@ -186,6 +298,7 @@ function main() {
     }
 
     const juz = juzForVerse(juzsCatalog, chapterId, ayah);
+    const pageNumber = ayahPages[String(chapterId)][ayah - 1];
     const title = `Surah ${chapter.name_simple} Ayah ${ayah} (${verseKey}) – QuranNoor`;
     const description =
       `Read and listen to Surah ${chapter.name_simple}, Ayah ${ayah} (${verseKey}) ` +
@@ -246,11 +359,45 @@ function main() {
     // Same escaping as scripts/prerender.cjs seed embedding.
     const seedJson = JSON.stringify(seed).replace(/</g, '\\u003c');
 
+    // Related items exactly as AyahPage relatedAyahs: prev/next, then
+    // same-chapter POPULAR_SECTIONS (verse/range -> ayah links with
+    // referenceLabel note; chapter -> /surah/<popular slug> with
+    // subtitle note), deduped by href in order.
     const related = [];
-    if (ayah > 1) related.push(relatedItem(`/ayah/${slug}/${ayah - 1}`, `Ayah ${ayah - 1}`));
-    if (ayah < chapter.verses_count) {
-      related.push(relatedItem(`/ayah/${slug}/${ayah + 1}`, `Ayah ${ayah + 1}`));
+    const relatedHrefs = new Set();
+    const pushRelated = (href, label, note) => {
+      if (relatedHrefs.has(href)) return;
+      relatedHrefs.add(href);
+      related.push(relatedItem(href, label, note));
+    };
+    if (ayah > 1) pushRelated(`/ayah/${slug}/${ayah - 1}`, `Ayah ${ayah - 1}`);
+    if (ayah < chapter.verses_count) pushRelated(`/ayah/${slug}/${ayah + 1}`, `Ayah ${ayah + 1}`);
+    for (const section of popularSections) {
+      if (section.chapterId !== chapterId) continue;
+      if (section.type === 'verse' || section.type === 'range') {
+        for (const vk of section.verseKeys ?? []) {
+          if (vk === verseKey) continue;
+          const n = Number(vk.split(':')[1]);
+          if (!Number.isInteger(n)) continue;
+          pushRelated(`/ayah/${slug}/${n}`, section.title, section.referenceLabel);
+        }
+      } else if (section.type === 'chapter') {
+        pushRelated(`/surah/${section.slug}`, section.title, section.subtitle);
+      }
     }
+    // Featured section exactly as AyahPage relatedPopular.
+    const featured = popularSections
+      .filter(
+        (section) =>
+          section.verseKeys?.includes(verseKey) ||
+          (section.type === 'chapter' && section.chapterId === chapterId)
+      )
+      .map((section) =>
+        featuredItem(
+          section.type === 'chapter' ? `/surah/${section.slug}` : `/popular/${section.slug}`,
+          section.title
+        )
+      );
 
     const values = {
       TITLE: escapeHtml(title),
@@ -272,6 +419,7 @@ function main() {
       ARABIC: arabic,
       TRANSLATION: escapeHtml(english),
       RELATED_ITEMS: related.join(''),
+      FEATURED_SECTION: featuredSection(featured),
       NAV_PREV: ayah > 1 ? navPrev(slug, ayah - 1) : '<div></div>',
       NAV_NEXT: ayah < chapter.verses_count ? navNext(slug, ayah + 1) : '<div></div>',
     };
@@ -299,12 +447,52 @@ function main() {
     mkdirSync(path.dirname(outPath), { recursive: true });
     writeFileSync(outPath, html, 'utf8');
     generated += 1;
-    console.log(`  generated /ayah/${slug}/${ayah} (${Buffer.byteLength(html)} bytes)`);
+    generatedBytes += Buffer.byteLength(html);
+    generatedPaths.add(outPath);
+    if (onlyChapterId) {
+      console.log(`  generated /ayah/${slug}/${ayah} (${Buffer.byteLength(html)} bytes)`);
+    }
+  }
+
+  // End-of-run count validation: no missing, no duplicates.
+  if (generatedPaths.size !== generated) {
+    fail(`generated path duplicates: ${generated} files, ${generatedPaths.size} unique paths`);
+  }
+  const expectedGenerated = includeExisting ? jobs.length : jobs.length - skipped;
+  if (generated !== expectedGenerated) {
+    fail(`generated ${generated}, expected ${expectedGenerated}`);
+  }
+  if (!onlyChapterId && !includeExisting && (generated !== 6144 || skipped !== 92)) {
+    fail(`full run generated ${generated} / skipped ${skipped}, expected 6144 / 92`);
+  }
+  // Every ayah of the selected chapters must now exist in dist (either
+  // generated here or copied from the committed snapshot by vite).
+  let distAyahFiles = 0;
+  const ayahDistDir = path.join(distDir, 'ayah');
+  for (const slugDir of readdirSync(ayahDistDir, { withFileTypes: true })) {
+    if (!slugDir.isDirectory()) continue;
+    for (const ayahDir of readdirSync(path.join(ayahDistDir, slugDir.name), {
+      withFileTypes: true,
+    })) {
+      if (ayahDir.isDirectory() && existsSync(path.join(ayahDistDir, slugDir.name, ayahDir.name, 'index.html'))) {
+        distAyahFiles += 1;
+      }
+    }
+  }
+  if (!onlyChapterId && distAyahFiles !== 6236) {
+    fail(`dist ayah files ${distAyahFiles}, expected 6236`);
+  }
+  for (const { slug, ayah } of jobs) {
+    if (!existsSync(path.join(distDir, 'ayah', slug, String(ayah), 'index.html'))) {
+      fail(`missing dist ayah file /ayah/${slug}/${ayah}`);
+    }
   }
 
   console.log(
-    `generate-ayah-pages: chapter ${chapterId} (${chapter.name_simple}) — ` +
-      `${generated} generated, ${skipped} skipped (existing snapshot)`
+    `generate-ayah-pages: ${onlyChapterId ? `chapter ${onlyChapterId}` : 'all 114 chapters'} — ` +
+      `${generated} generated (${(generatedBytes / 1024 / 1024).toFixed(1)} MB, ` +
+      `avg ${generated ? Math.round(generatedBytes / generated / 1024) : 0} KB), ` +
+      `${skipped} skipped (existing snapshot), ${distAyahFiles} total ayah files in dist`
   );
 }
 

@@ -14,7 +14,8 @@
     "prerender": "node scripts/prerender.cjs",
     "sitemap": "node scripts/generate-sitemap.mjs",
     "generate:ayah": "node scripts/generate-ayah-pages.mjs",
-    "verify:index": "node scripts/verify-quran-index.mjs"
+    "verify:index": "node scripts/verify-quran-index.mjs",
+    "harvest:ayah-pages": "node scripts/harvest-ayah-pages.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
