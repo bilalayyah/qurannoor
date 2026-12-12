@@ -732,7 +732,7 @@ app.get('/api/quran/tafsirs/:tafsirId/by_ayah/:verseKey', handleTafsirByAyah);
 // AdSense & SEO: ads.txt, robots.txt & sitemap.xml
 app.get('/ads.txt', (_req, res) => {
   res.type('text/plain; charset=utf-8');
-  res.send('google.com, pub-7342625654735559, DIRECT, f08c47fec0942fa0\n');
+  res.send('google.com, pub-7944130509535284, DIRECT, f08c47fec0942fa0\n');
 });
 
 app.get('/robots.txt', (req, res) => {
