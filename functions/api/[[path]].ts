@@ -1,8 +1,3 @@
-interface KVNamespaceLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
-}
-
 interface Env {
   QURAN_CLIENT_ID?: string;
   QURAN_CLIENT_SECRET?: string;
@@ -10,10 +5,6 @@ interface Env {
   QF_CLIENT_ID?: string;
   QF_CLIENT_SECRET?: string;
   QF_ENV?: string;
-  // Optional: bound project-wide (wrangler.toml PUSH_KV). Used ONLY for the
-  // best-effort per-IP rate-limit counters below (keys prefixed rl:api:).
-  // Absent in preview -> rate limiting is skipped (fail open).
-  PUSH_KV?: KVNamespaceLike;
 }
 
 const PUBLIC_API_BASE = 'https://api.quran.com/api/v4';
@@ -34,68 +25,15 @@ const SCOPES_CONTENT = [
 
 let tokenCache: { accessToken: string; expiresAt: number } | null = null;
 
-// M-9: best-effort per-IP rate limiting for the API proxy, backed by KV when
-// the binding is present. Fail-open: any KV error (or a missing binding /
-// missing CF-Connecting-IP) skips limiting rather than breaking reads.
-// This is only an abuse backstop (300 req/min/IP — far above normal use);
-// the primary protection should be a Cloudflare dashboard rate-limit rule
-// on /api/*, which the coordinator should add (see report). KV is eventually
-// consistent, so concurrent bursts can overshoot the limit slightly.
-//
-// M-5 (remaining-issues 2026-12-05): SAMPLED counting. The old code did a
-// KV put on EVERY proxied API request (one counter write per request per
-// IP-minute) — and this limiter shares the PUSH_KV namespace with push
-// subscriptions, whose free tier allows only 1,000 writes/day. Ordinary
-// reader traffic (several /api calls per page load) alone could exhaust
-// that budget, which is what the Dec 2 + Dec 3 quota exceedances reflect;
-// push subscribes (one tap per user) cannot plausibly produce them alone.
-// Each stored unit now represents ~10 requests and the counter is only
-// persisted on ~1 in 10 requests, cutting limiter writes ~10x. The
-// threshold stays ~300 req/min/IP (units * 10); enforcement is approximate
-// by design — this remains an abuse backstop, not a precise meter.
-const API_RATE_LIMIT_SAMPLE = 10;
-
-// M-4 (re-audit): fail-open is kept, but silent fail-open is now visible.
-// A missing KV binding / missing client IP logs once per isolate, and any
-// KV error is logged in the catch below.
-let apiRateLimitUnavailableWarned = false;
-
-async function checkApiRateLimit(env: Env, request: Request): Promise<boolean> {
-  try {
-    const kv = env.PUSH_KV;
-    const ip = request.headers.get('CF-Connecting-IP');
-    if (!kv || !ip) {
-      if (!apiRateLimitUnavailableWarned) {
-        apiRateLimitUnavailableWarned = true;
-        console.warn(
-          'API rate limiting disabled (failing open):',
-          !kv ? 'PUSH_KV binding missing' : 'CF-Connecting-IP header missing'
-        );
-      }
-      return true;
-    }
-    const windowId = Math.floor(Date.now() / 60_000);
-    const key = `rl:api:${await hashClientIp(ip)}:${windowId}`;
-    const raw = await kv.get(key);
-    const units = raw ? parseInt(raw, 10) || 0 : 0;
-    if (units * API_RATE_LIMIT_SAMPLE >= 300) return false;
-    if (Math.random() < 1 / API_RATE_LIMIT_SAMPLE) {
-      await kv.put(key, String(units + 1), { expirationTtl: 90 });
-    }
-    return true;
-  } catch (e) {
-    console.error('API rate-limit check failed (failing open)', e);
-    return true;
-  }
-}
-async function hashClientIp(ip: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-    .slice(0, 32);
-}
-
+// NOTE (2026-12-26, user-approved option B): the per-IP KV rate-limit
+// counter that used to live here was removed entirely. It shared the
+// PUSH_KV namespace (free tier: 1,000 writes/day) and ordinary reader
+// traffic exhausted that quota (Dec 13 + Dec 26 exceedances), which
+// blocked CompressMyPic comments and Noor Quran push sign-ups.
+// Proxied API requests now do ZERO KV reads/writes. Abuse protection
+// for /api/*, if wanted, belongs in a Cloudflare dashboard rate-limit
+// rule (free, no KV). Push subscribe/unsubscribe and contact keep
+// their own small KV counters in their route files.
 
 // M-9: allow-list of real Quran API paths this proxy serves. Anything else
 // gets a 404 instead of falling through to the upstream (the old open-proxy
@@ -337,14 +275,6 @@ export const onRequestGet = async (context: {
       status: 414,
       headers: { 'Content-Type': 'application/json' },
     });
-  }
-
-  // M-9: per-IP rate limiting (best-effort via KV; fails open).
-  if (!(await checkApiRateLimit(env, request))) {
-    return new Response(
-      JSON.stringify({ error: 'Too many requests. Please try again shortly.' }),
-      { status: 429, headers: { 'Content-Type': 'application/json' } }
-    );
   }
 
   const contentApiBase =
